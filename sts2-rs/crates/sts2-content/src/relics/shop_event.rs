@@ -2108,14 +2108,6 @@ fn listener_snecko_eye_hand_draw(state: &CombatState, current_draw: i32) -> i32 
 /// played twice. Mirrors Python `sts2-rl-agent@01c094d:
 /// sts2_env/relics/shop_event.py::ThrowingAxe`:
 ///
-/// ```py
-/// def modify_card_play_count(self, owner, count, card):
-///     if not self._used_this_combat:
-///         self._used_this_combat = True
-///         return count + 1
-///     return count
-/// ```
-///
 /// Per-combat latch lives on the relic's `counter` field
 /// (`0` = unused, `1` = fired) — same 3nis pattern used by
 /// `Permafrost`/`EmberTea`. We only fire on the player's own play
@@ -3041,9 +3033,10 @@ fn listener_scroll_boxes(rs: &mut RunState) -> EffectResult {
 fn push_deck_card(rs: &mut RunState, card_id: sts2_core::cards::CardId) {
     let mut card = sts2_core::cards::Card::pod_defaults();
     card.card_id = card_id;
-    if let Some(spec) =
-        crate::names::find_deck_card_spec(&crate::names::deck_card_spec_pool(), card_id)
-    {
+    if let Some(spec) = crate::cards::spec_index::find_deck_card_spec(
+        &crate::cards::spec_index::deck_card_spec_pool(),
+        card_id,
+    ) {
         // The deck card is copied into combat as it stands, so it must carry
         // the run's game build's numbers (Whistle costs 2 and Relax blocks 16
         // on v0.111.0).
@@ -3081,11 +3074,11 @@ fn enchantable_candidate_card_ids(
     rs: &RunState,
     ench: sts2_core::cards::EnchantmentId,
 ) -> Vec<sts2_core::cards::CardId> {
-    let pool = crate::names::deck_card_spec_pool();
+    let pool = crate::cards::spec_index::deck_card_spec_pool();
     rs.master_deck
         .iter()
         .filter_map(|card| {
-            let spec = crate::names::find_deck_card_spec(&pool, card.card_id)?;
+            let spec = crate::cards::spec_index::find_deck_card_spec(&pool, card.card_id)?;
             crate::enchantments::can_enchant_card(&spec, card, ench, rs.game_version)
                 .then_some(card.card_id)
         })
@@ -3101,14 +3094,14 @@ fn enchant_eligible_deck_cards(
     if max_count == 0 || rs.master_deck.is_empty() {
         return 0;
     }
-    let pool = crate::names::deck_card_spec_pool();
+    let pool = crate::cards::spec_index::deck_card_spec_pool();
     let version = rs.game_version;
     let mut applied = 0;
     for card in &mut rs.master_deck {
         if applied >= max_count {
             break;
         }
-        let Some(spec) = crate::names::find_deck_card_spec(&pool, card.card_id) else {
+        let Some(spec) = crate::cards::spec_index::find_deck_card_spec(&pool, card.card_id) else {
             continue;
         };
         if !crate::enchantments::can_enchant_card(&spec, card, ench, version) {
@@ -3411,14 +3404,14 @@ fn listener_beautiful_bracelet(rs: &mut RunState) -> EffectResult {
 /// (IEnumerableExtensions.cs:17), i.e. a Fisher-Yates over the WHOLE
 /// eligible list on `Rng.Niche`, then the first four.
 fn beautiful_bracelet_v0111(rs: &mut RunState) {
-    let pool = crate::names::deck_card_spec_pool();
+    let pool = crate::cards::spec_index::deck_card_spec_pool();
     let ench = sts2_core::cards::EnchantmentId::Swift;
     let mut eligible: Vec<usize> = rs
         .master_deck
         .iter()
         .enumerate()
         .filter_map(|(i, card)| {
-            let spec = crate::names::find_deck_card_spec(&pool, card.card_id)?;
+            let spec = crate::cards::spec_index::find_deck_card_spec(&pool, card.card_id)?;
             crate::enchantments::can_enchant_card(&spec, card, ench, rs.game_version).then_some(i)
         })
         .collect();
@@ -5033,12 +5026,6 @@ fn fur_coat_mark_rooms(rs: &RunState, act_map: &mut sts2_core::map::ActMap) -> E
 
 /// `PandorasBox::after_obtained` — Python pin
 /// `sts2-rl-agent@01c094d:sts2_env/relics/shop_event.py::PandorasBox`:
-/// ```python
-/// def after_obtained(self, owner):
-///     cards = owner.basic_strike_defend_cards()
-///     ...
-///     owner.transform_specific_cards(cards)
-/// ```
 /// Walks `rs.master_deck`, collects every index whose card matches
 /// the character's basic Strike or Defend (via
 /// [`crate::cards::spec_index::basic_strike_defend_cards`]), rolls one
@@ -5291,14 +5278,6 @@ fn listener_golden_compass_after_obtained(rs: &mut RunState) -> EffectResult {
 /// object; the Rust channel signature is `&mut ActMap` so we
 /// overwrite in place via `*act_map = ...`. Mirrors:
 ///
-/// ```python
-/// def modify_generated_map(self, owner, run_state, act_map, act_index):
-///     if act_index != self._golden_path_act:
-///         return act_map
-///     from sts2_env.map.generator import generate_golden_path_map
-///     return generate_golden_path_map(player_count=len(getattr(run_state, "players", (owner,))))
-/// ```
-///
 /// `player_count` always passes 1 in the single-player Rust port.
 fn listener_golden_compass_modify_generated_map(
     rs: &mut RunState,
@@ -5324,14 +5303,6 @@ fn listener_golden_compass_modify_generated_map(
 /// captured golden-path act, force every `?` resolution to
 /// `RoomType::Event`. Python pin:
 ///
-/// ```python
-/// def modify_unknown_map_point_room_types(self, owner, room_types):
-///     run_state = getattr(owner, "run_state", None)
-///     if run_state is None or run_state.current_act_index != self._golden_path_act:
-///         return room_types
-///     return {RoomType.EVENT}
-/// ```
-///
 /// Rust channel mutates the set in place — clear it and insert the
 /// single `Event` variant.
 fn listener_golden_compass_modify_unknown_map_point_room_types(
@@ -5354,19 +5325,20 @@ fn listener_golden_compass_modify_unknown_map_point_room_types(
     EffectResult::Resolved
 }
 
-/// `Orrery::after_obtained` — push `CARDS = 5` `Reward::Card`
-/// sentinels to `rs.pending_rewards` (Python
-/// `shop_event.py::Orrery.after_obtained`: `for _ in range(self.CARDS):
-/// owner.offer_card_reward()`). Each entry is an empty `CardReward`
-/// placeholder pending umbrella sts2-rs-01o random-card rolling;
-/// same convention as BlackStar / PrayerWheel / WhiteStar. Bead
-/// `sts2-rs-psf9`.
+/// `Orrery.AfterObtained` offers one custom reward set. Native populates
+/// every slate before exposing the first selection.
 fn listener_orrery(rs: &mut RunState) -> EffectResult {
     if rs.last_obtained_relic != Some(RelicId::Orrery) {
         return EffectResult::NotImplemented;
     }
     for _ in 0..ORRERY_CARDS {
-        rs.pending_rewards.push(Reward::Card(CardReward::empty()));
+        let options = crate::cards::spec_index::roll_noncombat_card_reward_options(rs);
+        rs.pending_rewards.push(Reward::Card(CardReward {
+            options,
+            upgraded: std::mem::take(&mut rs.card_reward_upgraded_flags),
+            enchantments: std::mem::take(&mut rs.card_reward_enchantments),
+            for_room: None,
+        }));
     }
     EffectResult::Resolved
 }
@@ -7827,11 +7799,8 @@ mod tests {
         assert_eq!(rs.gold, before_gold);
     }
 
-    /// Bead `sts2-rs-psf9`: Orrery's `after_obtained` listener must push
-    /// exactly `ORRERY_CARDS = 5` `Reward::Card` sentinels to
-    /// `rs.pending_rewards` when owned.
     #[test]
-    fn listener_orrery_pushes_five_card_reward_sentinels_on_obtain() {
+    fn listener_orrery_generates_all_five_slates_on_obtain() {
         use sts2_core::runstate::{Reward, RunState};
         crate::relics::dispatch::ensure_installed();
         let mut rs = RunState::new();
@@ -7843,10 +7812,7 @@ mod tests {
         let pushed = &rs.pending_rewards[before_len..];
         assert_eq!(pushed.len(), 5);
         for reward in pushed {
-            assert!(
-                matches!(reward, Reward::Card(_)),
-                "Orrery must push Reward::Card sentinels, got {reward:?}"
-            );
+            assert!(matches!(reward, Reward::Card(slate) if slate.options.len() == 3));
         }
     }
 
@@ -15321,7 +15287,6 @@ mod tests {
     #[test]
     fn crossbow_with_full_hand_puts_free_attack_on_discard() {
         use sts2_core::cards::HAND_LIMIT;
-        use sts2_core::event_log::EventLogEntry;
         use sts2_core::potions::CharacterId;
         use sts2_core::relic_effects::dispatch_after_side_turn_start;
         crate::cards::dispatch::ensure_installed();
@@ -15333,7 +15298,6 @@ mod tests {
             .map(|_| push_hand_strike(&mut state))
             .collect();
         let discard_before = state.player.discard.len();
-        state.combat_log.event_log.set_recording(true);
 
         let _ = dispatch_after_side_turn_start(&mut state, Side::Player);
 
@@ -15351,22 +15315,6 @@ mod tests {
             state.player.generated_cards_this_combat, 1,
             "the generation counts for Supermassive"
         );
-        let generated: Vec<_> = state
-            .combat_log
-            .event_log
-            .rows()
-            .iter()
-            .filter_map(|r| match r.entry {
-                EventLogEntry::CardGenerated {
-                    card,
-                    pile,
-                    by_player,
-                    ..
-                } => Some((card, pile, by_player)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(generated, vec![(card.card_id, "discard", true)]);
     }
 
     /// Crossbow's card goes through the generation listeners, as C#

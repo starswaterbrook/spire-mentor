@@ -413,14 +413,6 @@ pub fn install_pool() {
 /// `JuzuBracelet::modify_unknown_map_point_room_types` — Python pin
 /// `relics/common.py::JuzuBracelet`:
 ///
-/// ```python
-/// def is_allowed(self, run_state):
-///     return self.is_before_act3_treasure_chest(run_state)
-///
-/// def modify_unknown_map_point_room_types(self, owner, room_types):
-///     return {rt for rt in room_types if rt is not RoomType.MONSTER}
-/// ```
-///
 /// Owner-gated via `rs.relics.contains`; drops `RoomType::Monster` from
 /// the in-flight candidate set at every floor. The Python pin's
 /// `is_allowed` floor check is the grab-bag gate

@@ -22,7 +22,7 @@ use crate::cards::CardType;
 // (it is part of the `EdgeAction::PlayCard` identity tuple). Fieldless enum, so
 // the derived order is declaration order — arbitrary but stable, which is all
 // the sort needs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, sts2env_derive::CausalHash)]
 pub enum CardAfflictionKind {
     /// `MegaCrit.Sts2.Core.Models.Afflictions/Bound.cs`.
     Bound,
@@ -62,7 +62,7 @@ pub enum CardAfflictionKind {
 /// folded into this struct as additional optional fields — keeping
 /// `CardAffliction` `Copy` is the design goal so it lives inline on
 /// `Card` with no allocation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, sts2env_derive::CausalHash)]
 pub struct CardAffliction {
     pub kind: CardAfflictionKind,
     /// Stack count. Mirrors `AfflictionModel._amount`.

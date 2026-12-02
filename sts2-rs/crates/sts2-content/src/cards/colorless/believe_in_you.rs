@@ -9,13 +9,10 @@ use super::prelude::*;
 /// co-op teammate (`cardPlay.Target.Player`), not the player. Bead `sts2-rs-c9exw`
 /// (was `sts2-rs-thno`).
 pub(crate) fn play_believe_in_you(
-    state: &mut CombatState,
+    _state: &mut CombatState,
     _t: Option<CreatureUid>,
 ) -> EffectResult {
-    // C# `PlayerCmd.GainEnergy(Energy, cardPlay.Target.Player)`: the teammate
-    // gains 2 (upg 3) energy.
-    let energy = if current_upgraded(state) { 3 } else { 2 };
-    sts2_core::coop::with_card_target(state, |state| state.gain_energy(energy));
+    // AnyAlly — unplayable in solo.
     EffectResult::Resolved
 }
 

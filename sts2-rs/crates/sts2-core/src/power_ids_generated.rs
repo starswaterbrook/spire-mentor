@@ -32,6 +32,7 @@
 /// downstream `match PowerKind { ... }` arms outside this crate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[non_exhaustive]
+#[derive(sts2env_derive::CausalHash)]
 pub enum PowerKind {
     /// `PowerId.ACCURACY` in Python.
     Accuracy,

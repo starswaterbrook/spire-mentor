@@ -20,7 +20,7 @@
 use serde::{Deserialize, Serialize};
 
 /// (column, row) coordinate on the act-map grid.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, sts2env_derive::CausalHash)]
 pub struct MapCoord {
     pub col: i32,
     pub row: i32,
@@ -39,13 +39,6 @@ impl MapCoord {
 /// walks the act map. Mirrors the frozen dataclass at
 /// `sts2-rl-agent@01c094d:sts2_env/run/run_state.py:54-57`:
 ///
-/// ```python
-/// @dataclass(frozen=True)
-/// class MapPointHistoryEntry:
-///     map_point_type: MapPointType
-///     room_type: RoomType
-/// ```
-///
 /// The `room_type` is the *resolved* room (e.g. unknown nodes have
 /// their resolved kind here, not `MapPointType::Unknown`); the
 /// `map_point_type` is the original node-typing on the map so the
@@ -53,7 +46,7 @@ impl MapCoord {
 /// from a Monster room reached via a `M` node. Consumers walk the
 /// history via [`crate::runstate::RunState::count_map_point_history_entries`].
 /// Bead `sts2-rs-2c0ze` (P9.2.m audit §2.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, sts2env_derive::CausalHash)]
 pub struct MapPointHistoryEntry {
     /// Map-node type as rolled at generation. Mirrors Python
     /// `MapPointHistoryEntry.map_point_type`.
@@ -105,7 +98,18 @@ pub type MapPointIdx = u16;
 /// P9.1.c (bead `sts2-rs-h4jx9`); this enum is the bare discriminant
 /// so [`MapPoint::point_type`] can compile.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    Default,
+    Serialize,
+    Deserialize,
+    sts2env_derive::CausalHash,
 )]
 pub enum MapPointType {
     #[default]
@@ -226,7 +230,7 @@ impl MapPointType {
 /// graph-walking methods (`add_child`, `remove_child`, `siblings`,
 /// `has_child_at`) live on `ActMap` in P9.1.b so they can read both
 /// endpoints atomically without aliasing.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, sts2env_derive::CausalHash)]
 pub struct MapPoint {
     pub coord: MapCoord,
     pub point_type: MapPointType,
@@ -272,7 +276,7 @@ impl MapPoint {
 ///
 /// `start` / `boss` are `Option<MapPointIdx>` until the generator
 /// fills them in; an empty `ActMap::new(n)` has neither set.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, sts2env_derive::CausalHash)]
 pub struct ActMap {
     pub points: Vec<MapPoint>,
     /// Coord → index into `points`. Mirrors Python's `_grid` dict.

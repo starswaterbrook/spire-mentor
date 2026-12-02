@@ -10,23 +10,17 @@
 /// match the current source (issue #15, bead `sts2-rs-cg5ci`).
 pub const SRC_HASH: &str = env!("STS2_CORE_SRC_HASH");
 
+extern crate self as sts2_core;
+pub mod causal;
+pub mod choice_protocol;
+pub mod continuation;
+pub mod cow_vec;
+pub mod history;
+pub mod paged_vec;
+
 use std::num::NonZeroU32;
 
 use smallvec::SmallVec;
-
-// Bead sts2-rs-ung (P8-4): optional mimalloc reexport. Consumers opt in by
-// activating the `mimalloc` cargo feature **and** registering the allocator
-// at binary scope, e.g.
-//
-//     #[cfg(feature = "mimalloc")]
-//     #[global_allocator]
-//     static GLOBAL: sts2_core::alloc::MiMalloc = sts2_core::alloc::MiMalloc;
-//
-// See `docs/perf-notes-2026-05-12.md` for measured deltas.
-#[cfg(feature = "mimalloc")]
-pub mod alloc {
-    pub use mimalloc::MiMalloc;
-}
 
 // Phase 1 (bead sts2-rs-yjt): card data + pile primitives.
 //
@@ -47,19 +41,11 @@ pub use energy_cost::{CardEnergyCost, CostExpiry, LocalCostMod};
 pub mod inline_kv;
 pub use cards::{Card, CardStore};
 
-/// Root blindfold for honest-search combat MCTS (F0). See module docs
-/// for the canonicalization argument. Bead `sts2-rs-vqckz`.
-pub mod blindfold;
-
 /// Per-card afflictions (Devoured, Bound, Entangled, …). Mirrors C#
 /// `MegaCrit.Sts2.Core.Models.Afflictions/`; scope + decomp at
 /// `docs/audits/2026-05-29-7n7tb-card-affliction-port-scope.md`.
 /// Bead `sts2-rs-96546` (7n7tb sub-1).
 pub mod card_afflictions;
-
-/// What a card does to the orb belt and to Osty, for the AI's features
-/// (any character can hold another character's orb and Osty cards).
-pub mod card_mechanics;
 
 // Phase 1 (bead sts2-rs-qai): 47 hook signatures + ListenerKind + HookId.
 // Phase 2 dispatcher (bead sts2-rs-73b) wires iter_power_listeners +
@@ -67,12 +53,6 @@ pub mod card_mechanics;
 /// v0.113.0 The Fool: arrows, Impaled, Aim latch, melody tracking.
 pub mod fool;
 pub mod hooks;
-
-// Phase 0 (bead sts2-rs-ose): parity-trace serialization. Output shape
-// mirrors `sts2_env.parity.bridge_replay.combat_state_to_bridge_state` from
-// sts2-rl-agent@01c094d. Phase 0 emits an empty-state placeholder; later
-// phases populate the body as the engine grows.
-pub mod parity;
 
 // Phase 2 (bead sts2-rs-5if VTHIN-2): `PowerKind` discriminant lives in its
 // own module so the eventual ~10-variant enum (Vulnerable, Weak, Frail,
@@ -92,11 +72,6 @@ pub mod damage;
 // desync poses and cannot answer. Off by default; see the module docs.
 pub mod damage_trace;
 
-// The game's own combat log, ported: an opt-in, STATE-RESIDENT list of every
-// hit / block / power / play, with the card or move that caused it. Unlike
-// `damage_trace` above it is neither thread-local nor damage-only, so it can
-// back a UI and survives a state moving between threads.
-pub mod event_log;
 
 // Phase 3 (bead sts2-rs-ypr P3-1): turn state machine entry points.
 // Initial cut: `start_combat` resets scalars, fires `before_combat_start`,
@@ -105,7 +80,6 @@ pub mod event_log;
 // and `check_combat_end`.
 pub mod combat_loop;
 // Co-op: teammates as whole players, seated one at a time.
-pub mod coop;
 
 // Phase 4 (bead sts2-rs-pg5 P4-3): stub monster system + 5 Act-1 enemies.
 // Hand-coded `roll_intent(rng, history) -> Intent` per enemy; Phase 5's
@@ -134,7 +108,7 @@ pub mod enemy_death_effects;
 // dispatch. Content sub-beads (sts2-rs-05f..sts2-rs-uzn) construct
 // per-monster `MonsterAi` instances via struct literals.
 pub mod monster_ai;
-pub use monster_ai::{MonsterAi, WireInstanceState};
+pub use monster_ai::MonsterAi;
 
 // Phase 4 (bead sts2-rs-u4u P4-2): `RelicKind` discriminant lives in its
 // own module so the eventual ~190-variant enum (BurningBlood, BlackBlood,
@@ -197,43 +171,6 @@ pub mod monster_power_effects;
 // out-of-combat (currently `after_obtained`; sub-bead `sts2-rs-ouv`
 // will add `after_room_entered`).
 pub mod run_effects;
-
-// Bead sts2-rs-uiq (P8-1): deterministic structural hash of CombatState
-// for MCTS transposition tables. See module docstring for the stability
-// contract — stable within a build, not across pin bumps.
-pub mod hashing;
-pub use hashing::{chance_outcome_hash, run_hash, search_hash, state_hash, tt_hash_v2};
-
-// Bead sts2-rs (AutoSlay-inspired full-run fuzzer, B1): engine invariant
-// checks shared between the `combat_step` libfuzzer target and the
-// full-run fuzzer. Result-returning ports of the 21-point suite so the
-// full-run sweep can record a failing seed instead of aborting.
-pub mod invariants;
-
-// Bead sts2-rs (AutoSlay-inspired full-run fuzzer, B3/B4): seeded
-// full-run driver (the engine-level analog of the C# AutoSlay harness)
-// with a pluggable RunPolicy and a run-hash livelock watchdog.
-pub mod full_run;
-pub use full_run::{
-    drive_full_run, FullRunConfig, FullRunReport, RandomPolicy, RunOutcome, RunPolicy,
-};
-
-// Bead sts2-rs-qctu.1 (Wave-6 ExIt schema extension). Wide-format
-// feature extractor (~80 floats) sister to the 12-feature
-// `eval_features` surface used by the Texel HCE tuner. See module
-// docstring for column layout.
-pub mod eval_wide;
-pub use eval_wide::{
-    eval_features_wide, evaluate_in_progress_wide, wide_leaf_score, EVAL_FEATURE_NAMES_WIDE,
-    EVAL_FEATURE_WEIGHTS_WIDE, WIDE_FEATURE_DIM, WIDE_IN_PROGRESS_DIVISOR,
-};
-
-// Phase 3 (combat-search-redesign Task 3.1): belief-state draw pile —
-// information-set representation for the IS-search core. Not wired into the
-// live engine; consumed only by the Phase-3 search. See
-// `docs/plans/2026-06-09-combat-phase3-information-set-search-implementation.md`.
-pub mod belief_pile;
-pub use belief_pile::BeliefDrawPile;
 
 // NOTE: the Stance state machine (bead sts2-rs-4t5, P6-6) lived here until
 // GH #408. It modelled a Slay-the-Spire-*1* mechanic belonging to a class STS2
@@ -307,8 +244,6 @@ pub use dotnet_rng::{canonicalize_seed, deterministic_hash_code, DotNetRandom, R
 // `rewards_rng_seed` Xoshiro call sites to per-stream determinism.
 pub mod run_rng_set;
 
-/// CPython's `random.Random`, for hosts that replay a Python sampler.
-pub mod py_random;
 pub use run_rng_set::RunRngSet;
 
 /// C#-faithful run-setup room generation off the shared `up_front` stream
@@ -371,14 +306,6 @@ pub use map_generator::{
 pub mod map_path_pruning;
 pub use map_path_pruning::prune_and_repair;
 
-// Bead `sts2-rs-ed5nw` (R-Act1-Replay W2 — umbrella `sts2-rs-i6h9i`):
-// path inference utility — recover a per-row column sequence from a
-// scraped `(map_point_type)` walk through a generated `ActMap`. Pure
-// structural DFS + room-type filter, with a "straightest path"
-// tie-break when room_type alone leaves multiple candidates.
-pub mod path_inference;
-pub use path_inference::{infer_visited_cols, InferenceError, InferenceResult};
-
 // Bead sts2-rs-7kptz (P9.1.d): per-act configuration + 3-act registry
 // (ActConfig + act_1/act_2/act_3/all_acts). Port pin
 // `sts2-rl-agent@01c094d:sts2_env/map/acts.py`.
@@ -435,6 +362,7 @@ macro_rules! define_uid {
         $(#[$meta])*
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
         #[repr(transparent)]
+        #[derive(sts2env_derive::CausalHash)]
         pub struct $name(pub NonZeroU32);
 
         impl $name {
@@ -518,7 +446,8 @@ define_uid!(
 ///     (`sts2-rl-agent@01c094d`) keeps the equivalent state inside
 ///     `MonsterAI` (a non-serialized object), so adding it to the
 ///     bridge dict would be a parity divergence.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, sts2env_derive::CausalHash)]
+#[causal(owner = self.monster_id.0)]
 pub struct Creature {
     pub id: NonZeroU32,
     pub current_hp: i32,
@@ -657,7 +586,7 @@ impl Creature {
 /// Bead sts2-rs-5if (VTHIN-2) grew this from `{ id }` placeholder to the
 /// fields below so the multiplicative dispatcher can discriminate on
 /// `kind` and emit `DamageMul::VULNERABLE`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct Power {
     pub id: NonZeroU32,
     pub kind: PowerKind,
@@ -742,7 +671,7 @@ impl Power {
 ///     `kind: RelicKind` so the Phase-7 dispatcher can discriminate
 ///     on `kind` and look up the matching `RelicEffect` from
 ///     `sts2_content::relics`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct Relic {
     pub id: NonZeroU32,
     pub kind: RelicKind,
@@ -809,14 +738,13 @@ impl Relic {
 }
 
 /// Placeholder potion record. Bodies fleshed out in Phase 7.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct Potion {
     pub id: NonZeroU32,
 }
 
-/// Vector-backed arena over [`Creature`]. Indexing uses [`CreatureUid`] in
-/// later phases; today it is a thin wrapper so callers can pre-bind the type.
-pub type CreatureStore = Vec<Creature>;
+/// Paged COW arena over [`Creature`], with stable slots indexed by creature UID.
+pub type CreatureStore = paged_vec::PagedVec<Creature>;
 
 // ---------------------------------------------------------------------------
 // Dense id lookups (J07)
@@ -837,7 +765,7 @@ pub type CreatureStore = Vec<Creature>;
 /// holds `id`, else the first match of a linear scan.
 #[inline]
 #[must_use]
-pub fn creature_by_id(creatures: &[Creature], id: NonZeroU32) -> Option<&Creature> {
+pub fn creature_by_id(creatures: &CreatureStore, id: NonZeroU32) -> Option<&Creature> {
     debug_assert_unique_creature_id(creatures, id);
     match creatures.get(id.get() as usize - 1) {
         Some(c) if c.id == id => Some(c),
@@ -847,7 +775,7 @@ pub fn creature_by_id(creatures: &[Creature], id: NonZeroU32) -> Option<&Creatur
 
 /// Mutable [`creature_by_id`].
 #[inline]
-pub fn creature_by_id_mut(creatures: &mut [Creature], id: NonZeroU32) -> Option<&mut Creature> {
+pub fn creature_by_id_mut(creatures: &mut CreatureStore, id: NonZeroU32) -> Option<&mut Creature> {
     debug_assert_unique_creature_id(creatures, id);
     let slot = id.get() as usize - 1;
     if creatures.get(slot).is_some_and(|c| c.id == id) {
@@ -859,7 +787,7 @@ pub fn creature_by_id_mut(creatures: &mut [Creature], id: NonZeroU32) -> Option<
 /// Arena index of the creature with id `id` (see [`creature_by_id`]).
 #[inline]
 #[must_use]
-pub fn creature_pos(creatures: &[Creature], id: NonZeroU32) -> Option<usize> {
+pub fn creature_pos(creatures: &CreatureStore, id: NonZeroU32) -> Option<usize> {
     debug_assert_unique_creature_id(creatures, id);
     let slot = id.get() as usize - 1;
     if creatures.get(slot).is_some_and(|c| c.id == id) {
@@ -872,7 +800,7 @@ pub fn creature_pos(creatures: &[Creature], id: NonZeroU32) -> Option<usize> {
 /// holds `uid`, else the first match of a linear scan.
 #[inline]
 #[must_use]
-pub fn card_by_uid(cards: &[Card], uid: CardUid) -> Option<&Card> {
+pub fn card_by_uid(cards: &CardStore, uid: CardUid) -> Option<&Card> {
     debug_assert_unique_card_uid(cards, uid);
     match cards.get(uid.get() as usize - 1) {
         Some(c) if c.uid == uid => Some(c),
@@ -882,7 +810,7 @@ pub fn card_by_uid(cards: &[Card], uid: CardUid) -> Option<&Card> {
 
 /// Mutable [`card_by_uid`].
 #[inline]
-pub fn card_by_uid_mut(cards: &mut [Card], uid: CardUid) -> Option<&mut Card> {
+pub fn card_by_uid_mut(cards: &mut CardStore, uid: CardUid) -> Option<&mut Card> {
     debug_assert_unique_card_uid(cards, uid);
     let slot = uid.get() as usize - 1;
     if cards.get(slot).is_some_and(|c| c.uid == uid) {
@@ -894,7 +822,7 @@ pub fn card_by_uid_mut(cards: &mut [Card], uid: CardUid) -> Option<&mut Card> {
 /// Debug guard of the dense lookups: at most one creature answers to `id`.
 /// With a duplicate, the dense slot and the first scan match could differ.
 #[inline]
-fn debug_assert_unique_creature_id(creatures: &[Creature], id: NonZeroU32) {
+fn debug_assert_unique_creature_id(creatures: &CreatureStore, id: NonZeroU32) {
     debug_assert!(
         creatures.iter().filter(|c| c.id == id).count() <= 1,
         "duplicate creature id {id} in the arena: a dense lookup could pick a \
@@ -904,7 +832,7 @@ fn debug_assert_unique_creature_id(creatures: &[Creature], id: NonZeroU32) {
 
 /// Debug guard of the dense lookups: at most one card answers to `uid`.
 #[inline]
-fn debug_assert_unique_card_uid(cards: &[Card], uid: CardUid) {
+fn debug_assert_unique_card_uid(cards: &CardStore, uid: CardUid) {
     debug_assert!(
         cards.iter().filter(|c| c.uid == uid).count() <= 1,
         "duplicate card uid {uid:?} in the arena: a dense lookup could pick a \
@@ -933,10 +861,8 @@ fn debug_assert_unique_card_uid(cards: &[Card], uid: CardUid) {
 /// equal `powers` still compare equal, preserving the derived `CombatState`
 /// equality the parity harness relies on.
 ///
-/// Read access (`iter`, `iter_mut`, indexing, `len`, `is_empty`) is via
-/// `Deref`/`DerefMut` to `[Power]`; the slice target deliberately omits the
-/// structural `Vec` ops (`push`/`retain`/`sort`/…) so every restructuring
-/// goes through the inherent methods that keep the index in sync.
+/// Read access dereferences to a paged arena. Mutable element methods and
+/// restructuring operations remain explicit so structural writes keep the index in sync.
 ///
 /// [`get_by_id`]: PowerStore::get_by_id
 /// [`get_mut_by_id`]: PowerStore::get_mut_by_id
@@ -963,7 +889,7 @@ const POWER_KIND_WORDS: usize = 8;
 /// set, and a uid that resolves to no arena power contributes its default
 /// anyway. So `present ∩ mask == ∅` provably means "no live power of a relevant
 /// kind", and skipping the walk is bit-identical, never a silent drop.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct PowerKindSet {
     words: [u64; POWER_KIND_WORDS],
 }
@@ -1084,22 +1010,17 @@ impl PowerKindSet {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, sts2env_derive::CausalHash)]
 pub struct PowerStore {
-    powers: Vec<Power>,
+    powers: paged_vec::PagedVec<Power>,
     /// `slot_of_id[id.get() - 1]` stores `slot + 1`; the `0` sentinel means
     /// "no live power with that id". Sized to the highest live id (ids are
     /// `max+1`-allocated, so this stays bounded by the peak concurrent
     /// power count — a few dozen entries at most).
     ///
-    /// `SmallVec` inline (not `Vec`) so the per-simulation `CombatState`
-    /// clone (1000×/MCTS search) copies the index by memcpy with **no heap
-    /// allocation** in the common power-sparse case — a plain `Vec` here
-    /// added an allocation per clone that erased the dispatch win on the
-    /// clone-heavy search path. Spills to the heap only past 32 concurrent
-    /// power ids, i.e. exactly the power-rich states where the O(1)
-    /// dispatch saving dominates anyway.
-    slot_of_id: SmallVec<[u32; 32]>,
+    /// Paged independently from the power rows, preserving lookup/cache state
+    /// without copying a high-water index on every retained-root fork.
+    slot_of_id: paged_vec::PagedVec<u32>,
     /// Presence summary of every live power's [`PowerKind`], maintained in
     /// `push` / `rebuild_index` / `clear`. Lets dispatchers early-out of the
     /// per-power listener walk when no relevant kind is live (see
@@ -1140,30 +1061,47 @@ impl PartialEq for PowerStore {
 impl Eq for PowerStore {}
 
 impl core::ops::Deref for PowerStore {
-    type Target = [Power];
-    #[inline]
-    fn deref(&self) -> &[Power] {
+    type Target = paged_vec::PagedVec<Power>;
+    fn deref(&self) -> &Self::Target {
         &self.powers
     }
 }
-impl core::ops::DerefMut for PowerStore {
-    #[inline]
-    fn deref_mut(&mut self) -> &mut [Power] {
-        // `[Power]` exposes element mutation (`iter_mut`, index-assign) but
-        // NOT structural ops, and no call site mutates `Power::id` in place,
-        // so the index stays valid.
-        &mut self.powers
+impl core::ops::Index<usize> for PowerStore {
+    type Output = Power;
+    fn index(&self, index: usize) -> &Power {
+        &self.powers[index]
+    }
+}
+impl core::ops::IndexMut<usize> for PowerStore {
+    fn index_mut(&mut self, index: usize) -> &mut Power {
+        &mut self.powers[index]
     }
 }
 
 impl PowerStore {
+    pub fn get_mut(&mut self, index: usize) -> Option<&mut Power> {
+        self.powers.get_mut(index)
+    }
+    pub fn iter_mut(&mut self) -> paged_vec::IterMut<'_, Power> {
+        self.powers.iter_mut()
+    }
+    pub fn shares_arena_with(&self, other: &Self) -> bool {
+        self.powers.shared_with(&other.powers)
+    }
+    pub fn detached_clone(&self) -> Self {
+        let mut result = self.clone();
+        result.powers = self.powers.detached_clone();
+        result.slot_of_id = self.slot_of_id.detached_clone();
+        result
+    }
+
     /// Empty store.
     #[inline]
     #[must_use]
     pub fn new() -> Self {
         Self {
-            powers: Vec::new(),
-            slot_of_id: SmallVec::new(),
+            powers: paged_vec::PagedVec::new(),
+            slot_of_id: paged_vec::PagedVec::new(),
             present_kinds: PowerKindSet::EMPTY,
             hook_live: 0,
         }
@@ -1174,8 +1112,8 @@ impl PowerStore {
     #[must_use]
     pub fn with_capacity(cap: usize) -> Self {
         Self {
-            powers: Vec::with_capacity(cap),
-            slot_of_id: SmallVec::new(),
+            powers: paged_vec::PagedVec::with_capacity(cap),
+            slot_of_id: paged_vec::PagedVec::new(),
             present_kinds: PowerKindSet::EMPTY,
             hook_live: 0,
         }
@@ -1246,13 +1184,6 @@ impl PowerStore {
         self.hook_live = 0;
     }
 
-    /// Borrow the underlying arena as a slice (explicit form of the `Deref`).
-    #[inline]
-    #[must_use]
-    pub fn as_slice(&self) -> &[Power] {
-        &self.powers
-    }
-
     fn rebuild_index(&mut self) {
         for s in &mut self.slot_of_id {
             *s = 0;
@@ -1290,7 +1221,7 @@ impl PowerStore {
 
 impl<'a> IntoIterator for &'a PowerStore {
     type Item = &'a Power;
-    type IntoIter = core::slice::Iter<'a, Power>;
+    type IntoIter = paged_vec::Iter<'a, Power>;
     #[inline]
     fn into_iter(self) -> Self::IntoIter {
         self.powers.iter()
@@ -1299,7 +1230,7 @@ impl<'a> IntoIterator for &'a PowerStore {
 
 impl<'a> IntoIterator for &'a mut PowerStore {
     type Item = &'a mut Power;
-    type IntoIter = core::slice::IterMut<'a, Power>;
+    type IntoIter = paged_vec::IterMut<'a, Power>;
     #[inline]
     fn into_iter(self) -> Self::IntoIter {
         // Element mutation only — cannot restructure, so the index holds.
@@ -1311,8 +1242,8 @@ impl From<Vec<Power>> for PowerStore {
     #[inline]
     fn from(powers: Vec<Power>) -> Self {
         let mut store = Self {
-            powers,
-            slot_of_id: SmallVec::new(),
+            powers: powers.into(),
+            slot_of_id: paged_vec::PagedVec::new(),
             present_kinds: PowerKindSet::EMPTY,
             hook_live: 0,
         };
@@ -1335,7 +1266,7 @@ const _: () = assert!(RelicKind::ALL.len() <= RELIC_KIND_WORDS * 64);
 /// Plain (non-atomic) bitset over [`RelicKind`] discriminants. `RelicKind` is
 /// fieldless with no `repr`, so `kind as usize` is its 0-based declaration
 /// index and indexes the bitset directly.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct RelicKindSet {
     words: [u64; RELIC_KIND_WORDS],
 }
@@ -1398,7 +1329,7 @@ impl RelicKindSet {
 /// [`PartialEq`] and [`Debug`](std::fmt::Debug) look at the relics only (the
 /// views are derived), so equality and the printed form are those of the old
 /// `Vec<Relic>`.
-#[derive(Clone)]
+#[derive(Clone, sts2env_derive::CausalHash)]
 pub struct RelicStore {
     relics: Vec<Relic>,
     owned: RelicKindSet,
@@ -1715,7 +1646,7 @@ pub const MAX_PLAYER_ENERGY: i32 = 999_999_999;
 ///
 /// Pile inline-sizes are tuned for typical mid-combat sizes per the plan
 /// (<5μs clone target).
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default, sts2env_derive::CausalHash)]
 pub struct PlayerCombatState {
     pub hand: SmallVec<[CardUid; 16]>,
     pub draw: SmallVec<[CardUid; 32]>,
@@ -1744,35 +1675,6 @@ pub struct PlayerCombatState {
     /// bottom-of-draw (Forethought is STS1-only and absent from the pin),
     /// so the field is exercised by unit tests only at this revision.
     pub pinned_bottom: SmallVec<[CardUid; 4]>,
-
-    /// Search-only flag (bead `sts2-rs-09x5n`, F2 lightspeed-port
-    /// `sts2_mcts::HiddenInfoMode::BeliefDraw`): when `true`, the unknown
-    /// middle segment of [`Self::draw`] (see
-    /// [`crate::cards::unknown_middle_uids`] — everything NOT covered by
-    /// [`Self::pinned_top`]/[`Self::pinned_bottom`]) is a CANONICAL
-    /// (uid-ascending sorted) belief-state multiset rather than a concrete
-    /// materialized order. [`crate::cards::draw`] /
-    /// [`crate::cards::draw_signaling`] defer the random CHOICE of which
-    /// card is drawn next to draw time (consuming RNG then, instead of at
-    /// the last shuffle), and every order-dissolving mutation
-    /// (auto-reshuffle, [`crate::cards::shuffle`], the gh#181
-    /// random-position `Shuffle`-stream insert family) re-sorts the
-    /// segment instead of physically permuting it, consuming no RNG.
-    ///
-    /// Set ONLY on a private root-state clone inside
-    /// `sts2_mcts::Mcts::with_policy` under `HiddenInfoMode::BeliefDraw`
-    /// (see [`crate::blindfold::belief_root`]) and propagated through
-    /// ordinary `Clone`s for the rest of that search. No env-visible engine
-    /// path (parity harness, `run_arena`, workbench) ever sets it — every
-    /// pre-bead / real-game state stays at the `#[derive(Default)]` value
-    /// `false`, which is byte-identical to the historical
-    /// materialized-order behavior in every pile function this flag gates.
-    ///
-    /// Deliberately excluded from every state/search hash
-    /// (`sts2_core::hashing`) — it is search machinery, not observable game
-    /// state, and folding it in would needlessly split the transposition
-    /// table between otherwise-identical positions.
-    pub deferred_draw_order: bool,
 
     /// Current energy. An `i32` to match C# `PlayerCombatState.Energy`
     /// (`int`, v0.111.0 PlayerCombatState.cs:90): a retained pool can pass
@@ -2211,7 +2113,7 @@ impl PlayerCombatState {
 // ---------------------------------------------------------------------------
 
 /// Explicit combat phase enum (replaces Python's implicit boolean flags).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub enum CombatPhase {
     Setup,
     PlayerTurnStart,
@@ -2225,7 +2127,7 @@ pub enum CombatPhase {
 }
 
 /// Which side currently "has" the turn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub enum Side {
     Player,
     Enemy,
@@ -2242,7 +2144,7 @@ pub enum Side {
 /// but we name the full set of pending-choice flavors so downstream
 /// beads (sts2-rs-cqm wiring; OrbSlot/EnemyTarget surfaces) can pattern
 /// match without churn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, sts2env_derive::CausalHash)]
 pub enum ChoiceKind {
     /// Pick N cards from a list (Apparition, Forethought, Gambling
     /// Chip, card-reward, etc.). Default variant — matches the
@@ -2691,7 +2593,7 @@ impl ChoiceKind {
 /// `card_uid` is the canonical handle when the option refers to a
 /// concrete in-combat [`CardInstance`]; it is left as `None` for choice
 /// flavors that don't reference a card (e.g. `OrbSlot`, `EnemyTarget`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, sts2env_derive::CausalHash)]
 pub struct ChoiceOption {
     /// Card identity (catalog id). For non-card choices, callers should
     /// pick a sentinel — at this pin all production callers are
@@ -2718,7 +2620,7 @@ pub struct ChoiceOption {
 /// real choices without further churn, and so the hash impl
 /// (`hashing.rs`) can mix the payload deterministically — see
 /// `hash_pending_choice`.
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default, sts2env_derive::CausalHash)]
 pub struct PendingChoice {
     /// Discriminant — what *kind* of choice is open.
     pub kind: ChoiceKind,
@@ -2761,7 +2663,7 @@ pub struct PendingChoice {
     /// kind-resolver receives the IDENTICAL full index set it always has — the
     /// resulting state is byte-identical to a single atomic resolve. The
     /// replay/oracle paths (`RunManager::resolve_combat_choice_selection`,
-    /// `CombatResolveChoiceTakeFirst`) bypass accumulation entirely via
+    /// `CombatResolveChoiceSelection`) bypass accumulation entirely via
     /// [`resolve_choice_atomic`], driving the full selection in one shot.
     pub picked: SmallVec<[u8; 4]>,
 }
@@ -2772,7 +2674,7 @@ pub struct PendingChoice {
 /// without the engine having to remember which card opened the choice.
 /// The magnitude is captured at choice-setup time (already folded
 /// through the card's upgrade state). Bead `sts2-rs-pe5zo`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, sts2env_derive::CausalHash)]
 pub enum PostChoiceEffect {
     /// Apply `StrengthPower(amount)` to the player. Brand
     /// (`→ Apply<StrengthPower>(Strength.BaseValue)`).
@@ -2834,7 +2736,7 @@ pub enum PostChoiceEffect {
 /// consumes it once the pick resolves without re-opening a nested choice.
 /// Always `None` at rest (not hashed, like
 /// [`CombatState::pending_draw_resume`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct PendingPotionHookResume {
     /// The potion that was drunk (already removed from the belt).
     pub kind: crate::potions::PotionKind,
@@ -2845,7 +2747,7 @@ pub struct PendingPotionHookResume {
 
 /// [`PendingDrawResume::outer_draw`]: the low 7 bits are the outer draw's
 /// remaining card count, the high bit whether it was a hand draw.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct OuterDraw(u8);
 
 impl OuterDraw {
@@ -2885,7 +2787,7 @@ impl OuterDraw {
 /// resolves after the pick. Stored on
 /// [`CombatState::pending_draw_resume`]; consumed by
 /// `apply(Action::ResolveChoice)`. Bead `sts2-rs-63mew`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct PendingDrawResume {
     /// Cards still to draw once the pending choice resolves (the card
     /// whose reshuffle opened the choice has NOT been drawn yet).
@@ -3022,7 +2924,7 @@ pub struct PendingDrawResume {
 /// live in `sts2-content`, which registers the runner
 /// ([`register_draw_then_runner`]). Two bytes: `CombatState` holds
 /// [`PendingDrawResume`] in place and has no room to spare.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, sts2env_derive::CausalHash)]
 pub enum DrawThen {
     #[default]
     None,
@@ -3123,6 +3025,7 @@ static DRAW_THEN_RUNNER: std::sync::OnceLock<std::sync::RwLock<Option<DrawThenRu
 /// Register the [`DrawThen`] runner. Called by the content crate's card
 /// registry installer.
 pub fn register_draw_then_runner(f: DrawThenRunner) {
+    let _catalog_write = crate::causal::catalog_write();
     *DRAW_THEN_RUNNER
         .get_or_init(|| std::sync::RwLock::new(None))
         .write()
@@ -3191,8 +3094,9 @@ impl PendingDrawResume {
 /// Everything before the select (the energy, the reshuffle, the option list,
 /// an auto-played card's hits) already happened. [`surface_parked_hook_choice`]
 /// puts the parts back when the flow is done.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct ParkedHookChoice {
+    pub frame: Option<choice_protocol::ChoiceFrame>,
     pub choice: PendingChoice,
     pub draw: Option<PendingDrawResume>,
     pub after_shuffle_relics_deferred: Option<bool>,
@@ -3273,6 +3177,7 @@ pub(crate) fn park_hook_choice(state: &mut CombatState) {
         .take()
         .expect("checked by parkable_hook_choice");
     let parked = ParkedHookChoice {
+        frame: state.choice_protocol.pending.take(),
         choice,
         draw: state.pending_draw_resume.take(),
         after_shuffle_relics_deferred: state.combat_log.after_shuffle_relics_deferred.take(),
@@ -3346,6 +3251,7 @@ fn surface_parked(state: &mut CombatState, when_all_only: bool) -> bool {
     if queue.is_empty() {
         state.combat_log.parked_hook_choices = None;
     }
+    state.choice_protocol.pending = parked.frame;
     state.pending_choice = Some(parked.choice);
     state.pending_draw_resume = parked.draw;
     state.combat_log.after_shuffle_relics_deferred = parked.after_shuffle_relics_deferred;
@@ -3356,7 +3262,7 @@ fn surface_parked(state: &mut CombatState, when_all_only: bool) -> bool {
 /// The cards a suspended Scrape draw had returned so far, owed its
 /// non-free discard once the draw finishes. A draw returns at most a full
 /// hand, so ten slots hold every one.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct ScrapeDiscardOwed {
     /// Whether a Scrape is waiting on this draw.
     pub owed: bool,
@@ -3446,7 +3352,7 @@ impl ScrapeDiscardOwed {
 /// Phase 1 (collect `count` top cards to Play) had drawn `collected` so far and
 /// still needs `remaining` more once the choice resolves; phase 2 (play the
 /// collected cards) runs after. Bead `sts2-rs-o0rz3`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct PendingAutoplay {
     /// Cards still to collect once the choice resolves.
     pub remaining: i32,
@@ -3458,7 +3364,7 @@ pub struct PendingAutoplay {
 
 /// A card's draw-pile auto-play parked on its reshuffle select; see
 /// [`CombatState::pending_collect_resume`]. GH #1131.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct PendingCollectResume {
     /// The collect so far: cards on Play, cards still to take.
     pub ap: PendingAutoplay,
@@ -3472,7 +3378,7 @@ pub struct PendingCollectResume {
 
 /// Where the turn-start tail resumes once the select holding it is answered;
 /// see [`CombatState::pending_play_phase_tail`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, sts2env_derive::CausalHash)]
 pub enum PlayPhaseTail {
     /// After the Imbued AutoPrePlay walk: Whispering Earring, the phase
     /// advance, `before_play_phase_start` and the rest
@@ -3509,7 +3415,7 @@ pub enum PlayPhaseTail {
 /// Stored on [`CombatState::pending_cluster_resume`]; consumed by
 /// `apply(Action::ResolveChoice)`. Beads `sts2-rs-o0rz3` / `sts2-rs-181`;
 /// case 3 is mirror-fidelity round-4 defect #13.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct PendingClusterResume {
     /// The pre-auto-play power snapshot, in cluster-dispatch order.
     pub snapshot: smallvec::SmallVec<[PowerUid; 8]>,
@@ -3547,7 +3453,7 @@ pub struct PendingClusterResume {
 /// closes, so it never persists across a turn boundary (see `invariants.rs`).
 /// Realizes the context the former empty placeholder stubbed (Python's
 /// `_resume_pending_play`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct PendingPlay {
     pub(crate) finish: crate::combat_loop::CardPlayFinish,
 }
@@ -3578,7 +3484,7 @@ pub struct PendingPlay {
 /// (`resume_owed_auto_plays`). Set together with `pending_choice`; always
 /// cleared before the choice closes, so it never persists across a turn
 /// boundary.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct PendingAutoplayResume {
     /// The post-dispatch tail of the suspended card's `resolve_auto_played_card`.
     pub(crate) finish: crate::combat_loop::AutoPlayFinish,
@@ -3637,7 +3543,7 @@ pub struct PendingAutoplayResume {
 /// the flush, the enemy turn — runs only once the selector returns. The Rust
 /// port has to unwind to the caller and come back, so it records the resume
 /// point explicitly. Bead `sts2-rs-eirvo`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub enum EndTurnResume {
     /// Suspended INSIDE `AutoPostPlay`, mid-Stampede-batch. `stampede_remaining`
     /// iterations of C# `StampedePower`'s `for (i < Amount)` loop are still
@@ -3726,10 +3632,10 @@ pub enum EndTurnResume {
 /// (`iters`); BeatDown plays a fixed captured discard list, so its remaining
 /// work is the not-yet-played `uids`. Whichever the loop does not use stays
 /// empty / zero.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, sts2env_derive::CausalHash)]
 pub struct AutoPlayLoopCont {
     /// Re-entry point, handed this continuation.
-    pub resume_fn: fn(&mut CombatState, &AutoPlayLoopCont),
+    pub resume_fn: continuation::AutoplayCallback,
     /// Loop-iteration count for a count-driven loop. Catastrophe stores the
     /// iterations already RUN (its bound is re-read each step from the card in
     /// `uids[0]`); DecisionsDecisions stores the repeats still owed.
@@ -3747,12 +3653,12 @@ pub struct AutoPlayLoopCont {
 /// Work that waits behind a suspended Sly discard loop: the rest of the
 /// discarding card's `OnPlay`, or the `post_effect` of the discard choice that
 /// started the loop. GH #1131.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, sts2env_derive::CausalHash)]
 pub enum LoopThen {
     /// A discard choice's follow-up.
     Effect(PostChoiceEffect),
     /// A card's own code, given `arg` (the card packs what it needs into it).
-    Call(fn(&mut CombatState, u32), u32),
+    Call(continuation::LoopCallback, u32),
 }
 
 impl LoopThen {
@@ -3760,7 +3666,7 @@ impl LoopThen {
     pub fn run(self, state: &mut CombatState) {
         match self {
             Self::Effect(effect) => apply_post_choice_effect(state, Some(effect)),
-            Self::Call(run, arg) => run(state, arg),
+            Self::Call(run, arg) => run.call(state, arg),
         }
     }
 }
@@ -3770,7 +3676,7 @@ impl PartialEq for LoopThen {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Effect(a), Self::Effect(b)) => a == b,
-            (Self::Call(f, a), Self::Call(g, b)) => *f as usize == *g as usize && a == b,
+            (Self::Call(f, a), Self::Call(g, b)) => f == g && a == b,
             _ => false,
         }
     }
@@ -3785,7 +3691,7 @@ impl Eq for LoopThen {}
 // MSRV-1.78-safe (`core::ptr::fn_addr_eq` only stabilized in 1.85).
 impl PartialEq for AutoPlayLoopCont {
     fn eq(&self, other: &Self) -> bool {
-        self.resume_fn as usize == other.resume_fn as usize
+        self.resume_fn == other.resume_fn
             && self.iters == other.iters
             && self.uids == other.uids
             && self.force_exhaust == other.force_exhaust
@@ -3825,12 +3731,22 @@ impl Eq for AutoPlayLoopCont {}
 /// inline at the point C# awaits it, taking the player's `answers` in order.
 /// The first select with no answer yet is `captured` with its choice open,
 /// and that state is what the player sees.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, sts2env_derive::CausalHash)]
+pub struct EnemySideAnswer {
+    pub selection: SmallVec<[u8; 4]>,
+    pub atomic: bool,
+}
+
+/// Snapshot + replayed-answer tape used when an enemy-turn effect pauses for
+/// a player select (GH #1129): `snapshot` captures the combat state at the
+/// start of the enemy side so reruns replay earlier answers in order and park
+/// at the first unanswered select (`captured`).
+#[derive(Clone, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct EnemySideCapture {
     /// The state as the enemy side began, with no capture or replay set.
     pub snapshot: Box<CombatState>,
     /// The player's answers so far, one per `ResolveChoice`, in order.
-    pub answers: SmallVec<[SmallVec<[u8; 4]>; 2]>,
+    pub answers: SmallVec<[EnemySideAnswer; 2]>,
     /// The next answer to hand out.
     pub next: usize,
     /// The state at the first select with no answer, its choice open.
@@ -3855,13 +3771,13 @@ impl CombatState {
 /// An enemy side waiting for the player's answer to `pending_choice`
 /// (GH #1129): the next `ResolveChoice` reruns it from `snapshot` with
 /// `answers` plus the new one. See [`EnemySideCapture`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct EnemySideReplay {
     pub snapshot: Box<CombatState>,
-    pub answers: SmallVec<[SmallVec<[u8; 4]>; 2]>,
+    pub answers: SmallVec<[EnemySideAnswer; 2]>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct PendingEnemyExecResume {
     /// The `(uid, intent)` roster snapshot `enemy_turn_exec` took at entry, in
     /// `enemy_uids` order. Kept whole (not truncated to the remainder) so
@@ -3883,28 +3799,7 @@ pub struct PendingEnemyExecResume {
 /// `sts2-rs-1d56i`). Per-turn fields reset at `start_player_turn`
 /// via [`Self::reset_per_turn`]; combat-wide fields reset only at
 /// `start_combat` (where the whole struct is `Default::default`).
-/// One card resolution recorded for display (workbench event log). Ordered,
-/// combat-scoped. Append-only; never read by engine logic — purely a UI
-/// side-channel. Recording is gated by [`TurnEvents::record_card_play_log`]
-/// (default OFF) so headless self-play / parity / MCTS rollouts allocate
-/// nothing. NOT emitted by `state_to_dict` — the parity surface is unaffected.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PlayLogEntry {
-    /// The card that resolved.
-    pub card_id: crate::cards::CardId,
-    /// Upgrade level of the played instance.
-    pub upgraded: bool,
-    /// Energy actually paid (the X value for X-cost cards; 0 for free
-    /// auto-plays).
-    pub energy_spent: i32,
-    /// `true` for engine auto-plays (Cascade / Havoc / Stampede / Mayhem /
-    /// DistilledChaos); `false` for a manual `play_card`.
-    pub auto_played: bool,
-    /// Player-chosen enemy target index, if any (manual single-target plays).
-    pub target: Option<u8>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default, sts2env_derive::CausalHash)]
 pub struct TurnEvents {
     /// v0.111.0 (GH #803): extra player turns taken this combat. C#
     /// `CombatManager.SwitchSides` (v0.111.0 Combat/CombatManager.cs:1866-1888)
@@ -4056,10 +3951,8 @@ pub struct TurnEvents {
     /// [`crate::hooks::dispatch_after_card_exhausted`] (the single
     /// dispatch site every exhaust path funnels through).
     pub cards_exhausted_this_turn: u32,
-    /// Combat-wide count of this seat's `CardExhaustedEntry`s, bumped next to
+    /// Combat-wide count of `CardExhaustedEntry`s, bumped next to
     /// [`Self::cards_exhausted_this_turn`] and reset only at combat start.
-    /// Midnight's `AfterCardEnteredCombat` counts every player's
-    /// ([`crate::coop::cards_exhausted_this_combat`]).
     pub cards_exhausted_this_combat: u32,
     /// Count of `DamageReceivedEntry`s vs the player this turn
     /// with `Result.UnblockedDamage > 0`. C# `Spite.LostHpThisTurn`
@@ -4392,29 +4285,6 @@ pub struct TurnEvents {
     /// (it finishes first) is not the one cloned. Cleared by the clone and at
     /// each player turn start. `None` at rest.
     pub music_box_card_being_played: Option<CardUid>,
-    /// Ordered, combat-scoped record of cards played, for the workbench
-    /// event log (see [`PlayLogEntry`]). Appended by `combat_loop::play_card`
-    /// and `combat_loop::resolve_auto_played_card` ONLY when
-    /// [`Self::record_card_play_log`] is set. Persists for the whole combat
-    /// (NOT cleared by `reset_per_turn`); cleared only at combat start via the
-    /// full `TurnEvents::default()`.
-    pub card_play_log: Vec<PlayLogEntry>,
-    /// Opt-in flag: when `true`, the two play chokepoints append to
-    /// [`Self::card_play_log`]. Default OFF. Only the workbench sets it (via
-    /// `RunManager`); headless paths leave it false and pay zero cost.
-    pub record_card_play_log: bool,
-    /// The full game-style combat log — every hit, block, power, play, draw,
-    /// orb and potion, with the card or move that caused it. Superset of
-    /// [`Self::card_play_log`], which stays for its existing consumers.
-    ///
-    /// Opt-in via [`crate::event_log::EventLog::set_recording`] and OFF by
-    /// default, so a headless run pays one `bool` read per would-be event.
-    /// Excluded from equality (see the `PartialEq` impl on
-    /// [`crate::event_log::EventLog`]) and never emitted by `state_to_dict`:
-    /// a display side-channel, not a parity surface. Cleared at combat start
-    /// with the rest of `TurnEvents`; recording must therefore be re-asserted
-    /// per combat, exactly like `record_card_play_log`.
-    pub event_log: crate::event_log::EventLog,
     /// `true` while an AUTO-PLAYED card's `OnPlay` is dispatching (Mayhem /
     /// Havoc / Cascade / Catastrophe / DistilledChaos / HistoryCourse …). C#
     /// `CardCmd.AutoPlay` hands `OnPlayWrapper` a `ResourceInfo` whose
@@ -4527,19 +4397,10 @@ impl TurnEvents {
 /// Top-level action surface for MCTS / scripted play.
 ///
 /// Mirrors `RUST_PORTING_PLAN_v2` §MCTS API.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub enum Action {
     /// Play card at `hand_index`, optionally targeted at enemy slot `target`.
-    /// A co-op `AnyAlly` card played this way lands on the first living
-    /// teammate (`CombatState::any_ally_card_target`).
     PlayCard { hand_index: u8, target: Option<u8> },
-    /// Co-op: play the `AnyAlly` card at `hand_index` (Believe in You, Blaze,
-    /// Lift, Tutor, …) at teammate `allies[ally]`, the one the player picked
-    /// (C# `cardPlay.Target`; GH #1017). Offered only with two or more living
-    /// teammates: with one there is nothing to pick and the card is an
-    /// untargeted [`Self::PlayCard`], as it always was, so two-player boards,
-    /// corpora and trained nets are unchanged.
-    PlayCardAtAlly { hand_index: u8, ally: u8 },
     /// End the player's turn (advance through end-of-turn pipeline).
     EndTurn,
     /// Drink potion in `slot`, optionally targeted.
@@ -4570,13 +4431,9 @@ pub enum Action {
     /// appear nor resolve — the apply arm rejects them as a
     /// non-consuming no-op (A8 audit §7a).
     DrinkPotion { potion_slot: u8, target: Option<u8> },
-    /// Co-op: throw the `AnyPlayer` potion in `potion_slot` at teammate
-    /// `allies[ally]` instead of drinking it (C# `PotionModel.CanThrowAtAlly`:
-    /// an `AnyPlayer` potion, more than one player, in combat; GH #1017).
-    /// The teammate must be alive. `legal_actions` offers one per living
-    /// teammate beside the [`Self::DrinkPotion`], so a single-player board's
-    /// actions are unchanged.
-    DrinkPotionAtAlly { potion_slot: u8, ally: u8 },
+    /// Discard the potion in `potion_slot` without activating its effect or
+    /// firing `after_potion_used` hooks.
+    DiscardPotion { potion_slot: u8 },
     /// Channel a specific [`Orb`] onto the player. Bead sts2-rs-spy
     /// (P7-7). This variant is NOT emitted by `legal_actions` — orb
     /// channels are driven by card effects (Zap / Coolheaded / ...),
@@ -4595,46 +4452,25 @@ pub enum Action {
 }
 
 impl Action {
-    /// A card play's hand index and enemy slot: `PlayCard`'s own, or a
-    /// `PlayCardAtAlly`'s with no enemy slot. `None` for every other action.
+    /// A card play's hand index and enemy slot (`PlayCard`). `None` for every other action.
     #[must_use]
     pub const fn card_play(&self) -> Option<(u8, Option<u8>)> {
         match *self {
             Self::PlayCard { hand_index, target } => Some((hand_index, target)),
-            Self::PlayCardAtAlly { hand_index, .. } => Some((hand_index, None)),
             _ => None,
         }
     }
 
-    /// The teammate (`allies` index) a `PlayCardAtAlly` aims at.
-    #[must_use]
-    pub const fn ally_target(&self) -> Option<u8> {
-        match *self {
-            Self::PlayCardAtAlly { ally, .. } => Some(ally),
-            _ => None,
-        }
-    }
-
-    /// A potion use's belt slot: drunk ([`Self::DrinkPotion`], its alias
-    /// [`Self::UsePotion`]) or thrown at a teammate
-    /// ([`Self::DrinkPotionAtAlly`]). `None` for every other action.
+    /// A potion use's belt slot: drunk ([`Self::DrinkPotion`] or [`Self::UsePotion`])
+    /// or discarded ([`Self::DiscardPotion`]). `None` for every other action.
     #[must_use]
     pub const fn potion_slot(&self) -> Option<u8> {
         match *self {
             Self::DrinkPotion { potion_slot, .. }
-            | Self::DrinkPotionAtAlly { potion_slot, .. }
+            | Self::DiscardPotion { potion_slot }
             | Self::UsePotion {
                 slot: potion_slot, ..
             } => Some(potion_slot),
-            _ => None,
-        }
-    }
-
-    /// The teammate (`allies` index) a [`Self::DrinkPotionAtAlly`] throws at.
-    #[must_use]
-    pub const fn potion_ally(&self) -> Option<u8> {
-        match *self {
-            Self::DrinkPotionAtAlly { ally, .. } => Some(ally),
             _ => None,
         }
     }
@@ -4691,7 +4527,7 @@ pub const BELT_BUCKLE_DEXTERITY: i32 = 2;
 /// steal time and flip [`Self::reclaimed`] when the thief dies; at
 /// `exit_combat` only the un-reclaimed entries are removed from the run
 /// `master_deck`. Bead `sts2-rs-RP13`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct SwipeStolen {
     /// The thief creature that stole the card (the `SwipePower` owner).
     pub thief: CreatureUid,
@@ -4717,7 +4553,7 @@ pub struct SwipeStolen {
 /// master-deck order, one uid each, so master index `i` is arena uid
 /// `first_uid + (len - 1 - i)`. Copy-sized on purpose: [`CombatState`] is
 /// cloned on every search node.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct DeckLink {
     /// Arena uid of the LAST master-deck card (the first one fed).
     pub first_uid: u32,
@@ -4771,7 +4607,7 @@ pub fn resolve_stolen_deck_index(
 
 /// Top-level combat state. Plain data over arena stores — no trait objects,
 /// no `Arc`, no interior mutability (plan §State).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct CombatState {
     pub phase: CombatPhase,
     pub round: u16,
@@ -4791,6 +4627,9 @@ pub struct CombatState {
     /// unmigrated (will move) or DET-only sub-seeding sites.
     pub rng: crate::dotnet_rng::Rng,
 
+    /// Local encounter-model RNG after the native roster generator has run.
+    pub encounter_model_rng: Option<std::sync::Arc<crate::dotnet_rng::Rng>>,
+
     /// Per-stream RNG bundle mirroring C# `RunState.Rng: RunRngSet`.
     /// Each combat callsite that needs C# parity reads from the
     /// dedicated named stream (`run_rng.shuffle`, `run_rng.niche`,
@@ -4805,8 +4644,7 @@ pub struct CombatState {
     pub relics: RelicStore,
     pub potions: PotionStore,
 
-    pub player: PlayerCombatState,
-    pub allies: SmallVec<[PlayerCombatState; 1]>,
+    pub player: cow_vec::CowValue<PlayerCombatState>,
     pub enemy_uids: SmallVec<[CreatureUid; 8]>,
 
     /// The card whose `OnPlay` body is executing RIGHT NOW, or `None`
@@ -4840,6 +4678,7 @@ pub struct CombatState {
     /// it never perturbs state hashing / equality / snapshots.
     pub resolving_card: Option<CardUid>,
     pub pending_choice: Option<PendingChoice>,
+    pub choice_protocol: choice_protocol::ChoiceProtocol,
     pub pending_play: Option<PendingPlay>,
     /// Bead `sts2-rs-l2nz`: deferred-turn-setup resume flag. Mirrors
     /// Python's `_pending_turn_setup` callable at
@@ -5048,11 +4887,9 @@ pub struct CombatState {
     /// is scaled by `GoldProportion = 1 - escaped / total_monsters`
     /// (`CombatRoom.cs:216`) at `exit_combat`. Bead `sts2-rs-RP15`.
     pub escaped_creatures: u32,
-
-    /// Co-op seats: the round the teammates are simulated for, who still has
-    /// a play phase ahead, and what each seat owns off [`PlayerCombatState`].
-    /// `Default` solo. See [`coop`].
-    pub coop: coop::CoopState,
+    pub gremlin_merc_encounter: bool,
+    pub fat_gremlin_escaped: bool,
+    pub gremlin_merc_gold_stolen: bool,
 
     /// Gold recovered this combat by KILLING a `HeistPower` carrier (C#
     /// `HeistPower.BeforeDeath` → `CombatRoom.AddExtraReward(player, new
@@ -5191,53 +5028,10 @@ pub struct CombatState {
     /// run. Read by v0.113.0 TheTower (`2 (+1) x TotalFloor` damage).
     pub total_floor: u16,
 
-    /// Cumulative count of unspent energy at end-of-turn, summed across
-    /// every player turn in this combat. Bead `sts2-rs-ob7h` (Wave 2 of
-    /// `docs/plans/2026-05-17-mcts-leaf-eval-and-search-improvements.md`
-    /// §10): prereq for `sts2-rs-95o9` (eval-energy-cards-port) which
-    /// re-introduces the lightspeed `energy_wasted * -0.2` term in
-    /// [`evaluate_in_progress`]. Reset to `0` in
-    /// [`crate::combat_loop::start_combat`]; incremented in
-    /// [`crate::combat_loop::end_player_turn_phase_one`] by the current
-    /// `player.energy` value before the end-turn dispatch chain runs.
-    /// No Python source-of-truth — this is a Rust-side measurement
-    /// counter for the MCTS leaf-eval heuristic.
-    pub energy_wasted: i32,
-
     /// Cumulative count of cards drawn into hand across every draw
-    /// event in this combat. Bead `sts2-rs-o05r` (sister of
-    /// `sts2-rs-ob7h`, prereq for `sts2-rs-95o9`
-    /// eval-energy-cards-port): re-introduces the lightspeed
-    /// `cards_drawn * 0.1` term in [`evaluate_in_progress`]. Reset
-    /// to `0` in [`crate::combat_loop::start_combat`]; incremented
-    /// in [`CombatState::draw_into_hand`] by the actual number of
-    /// cards moved into hand (post reshuffle, pre any on-draw side
-    /// effects that might burn them). No Python source-of-truth.
-    /// `u16` is plenty: STS combats rarely cross ~200 draws even in
-    /// degenerate draw-infinites; the counter saturates rather
-    /// than wraps on overflow so a runaway loop reads as `u16::MAX`
-    /// instead of an aliased small number.
+    /// event in this combat. Incremented in [`CombatState::draw_into_hand`]
+    /// and reset to `0` in [`crate::combat_loop::start_combat`].
     pub cards_drawn: u16,
-
-    /// Bead `sts2-rs-3bie`: combat→run gold-loss intent queue.
-    ///
-    /// Python at pin `01c094d` mutates `combat.gold` inline during the
-    /// turn-end-in-hand handler for DEBT (`combat.py:2403-2405`:
-    /// `self.gold = max(0, self.gold - min(card.effect_vars["gold"], self.gold))`).
-    /// DEAD / obsolete (TODO: remove). This accumulator predated the
-    /// live combat [`Self::gold`] mirror and was never wired to any
-    /// production drain — [`crate::runstate::RunState::apply_pending_combat_gold_loss`]
-    /// has no caller other than its own unit tests, and `exit_combat`
-    /// reconciles via `rs.gold = combat.gold` without draining it. DEBT's
-    /// turn-end gold loss now mutates the live `state.gold` directly (see
-    /// the `CardId::Debt` arm of `execute_turn_end_in_hand_effect`,
-    /// mirroring C# `Debt.OnTurnEndInHand` -> `PlayerCmd.LoseGold`), so
-    /// nothing writes a non-zero value here anymore. Kept only to avoid
-    /// touching ~40 struct-literal initializers; safe to delete in a
-    /// mechanical follow-up pass.
-    ///
-    /// Defaults to `0`.
-    pub pending_run_gold_loss: i32,
 
     /// The uid of the single most-recently-drawn card, captured at the
     /// instant it entered the hand by the single-card draw paths
@@ -5278,6 +5072,7 @@ impl Default for CombatState {
             round: 0,
             side: Side::Player,
             rng: crate::dotnet_rng::Rng::new(0),
+            encounter_model_rng: None,
             run_rng: crate::run_rng_set::RunRngSet::new(0),
 
             creatures: CreatureStore::new(),
@@ -5286,12 +5081,12 @@ impl Default for CombatState {
             relics: RelicStore::new(),
             potions: PotionStore::new(),
 
-            player: PlayerCombatState::default(),
-            allies: SmallVec::new(),
+            player: PlayerCombatState::default().into(),
             enemy_uids: SmallVec::new(),
 
             resolving_card: None,
             pending_choice: None,
+            choice_protocol: choice_protocol::ChoiceProtocol::default(),
             pending_play: None,
             pending_turn_setup_resume: false,
             pending_curse_choice: None,
@@ -5315,7 +5110,9 @@ impl Default for CombatState {
             swipe_stolen: Vec::new(),
             deck_link: None,
             escaped_creatures: 0,
-            coop: crate::coop::CoopState::default(),
+            gremlin_merc_encounter: false,
+            fat_gremlin_escaped: false,
+            gremlin_merc_gold_stolen: false,
             heist_recovered_gold: 0,
             event_combat_timed_out: false,
             gold: 0,
@@ -5332,9 +5129,7 @@ impl Default for CombatState {
             act_index: 1,
             total_floor: 0,
             active_attack: None,
-            energy_wasted: 0,
             cards_drawn: 0,
-            pending_run_gold_loss: 0,
             last_drawn_card: None,
         }
     }
@@ -5889,13 +5684,6 @@ impl CombatState {
     /// Mirrors `sts2-rl-agent@01c094d:sts2_env/core/combat.py::
     /// CombatState.gain_energy` (lines 1385-1388):
     ///
-    /// ```python
-    /// def gain_energy(self, owner: Creature, amount: int) -> None:
-    ///     state = self.combat_player_state_for(owner)
-    ///     if state is not None and amount > 0:
-    ///         state.energy += amount
-    /// ```
-    ///
     /// The Python signature takes `owner: Creature` because allies
     /// have their own energy pools. The Rust port at this pin only
     /// supports the primary player (`self.player`) since `allies` is
@@ -5934,7 +5722,6 @@ impl CombatState {
             // collects them at Hook.cs:1757). So the flash's real guard is
             // "a positive energy gain was zeroed by this power" — exactly this
             // branch, not every `GainEnergy` call.
-            crate::event_log::flash_player_power(self, PowerKind::NoEnergyGain);
             return;
         }
         // C# `PlayerCombatState.GainEnergy` (v0.111.0 PlayerCombatState.cs:
@@ -5986,13 +5773,6 @@ impl CombatState {
     /// Mirrors `sts2-rl-agent@01c094d:sts2_env/core/combat.py::
     /// CombatState.add_card_to_draw_pile` (lines 1266-1269):
     ///
-    /// ```python
-    /// def add_card_to_draw_pile(self, owner: Creature, card_name: str) -> None:
-    ///     card = self._make_named_card(card_name)
-    ///     if card is not None:
-    ///         self._zones_for_creature(owner)["draw"].insert(0, card)
-    /// ```
-    ///
     /// The Python path constructs a fresh `CardInstance` from a
     /// `card_name: str` lookup. The Rust port accepts a
     /// fully-constructed [`Card`] POD because `CardId`-to-`Card`
@@ -6027,16 +5807,6 @@ impl CombatState {
     ///
     /// Mirrors `sts2-rl-agent@01c094d:sts2_env/core/combat.py::
     /// CombatState.transform_card` (lines 1801-1820):
-    ///
-    /// ```python
-    /// def transform_card(self, old_card, new_card):
-    ///     if old_card is None or new_card is None:
-    ///         return None
-    ///     # locate (pile, index) of old_card across all_piles
-    ///     ...
-    ///     target_pile[target_index] = new_card
-    ///     return new_card
-    /// ```
     ///
     /// Like [`Self::add_card_to_draw_pile`], the `uid` field of the
     /// supplied `new_card` is ignored — the accessor assigns the
@@ -6322,7 +6092,6 @@ impl CombatState {
         // `CreatureCmd.GainBlock(Owner, Amount * amount, Unpowered, null)`.
         // The `block <= 0` return above is the WraithForm under-fire deviation
         // (see `hooks::after_side_turn_start`'s WraithForm arm).
-        crate::event_log::flash_player_power(self, PowerKind::ChildOfTheStars);
         let _ = crate::card_effects::gain_block_player_unpowered(self, block);
     }
 
@@ -6350,7 +6119,6 @@ impl CombatState {
         // funnel for both, so the flash goes here, not in the shared
         // `deal_unpowered_damage_to_all_enemies` (Speedster uses that too).
         // C# flashes above the target scan, so a dead arena still flashes.
-        crate::event_log::flash_player_power(self, PowerKind::BlackHole);
         self.deal_unpowered_damage_to_all_enemies(amount);
     }
 
@@ -6422,7 +6190,7 @@ impl CombatState {
 /// Bead `sts2-rs-c7ak`. Stored as `Option<ActiveAttack>` on
 /// [`CombatState::active_attack`] (single-frame; see
 /// [`CombatState::active_attack()`] for nesting rationale).
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default, sts2env_derive::CausalHash)]
 pub struct ActiveAttack {
     /// Originating creature, or `None` for environmental attacks.
     pub attacker: Option<CreatureUid>,
@@ -6437,7 +6205,7 @@ pub struct ActiveAttack {
 /// Per-target outcome of one hit inside an [`ActiveAttack`] frame.
 /// Mirrors Python `AttackResult { target, blocked, hp_loss }`.
 /// Bead `sts2-rs-c7ak`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct AttackResult {
     /// Hit target (the creature that the damage was applied to).
     pub target: CreatureUid,
@@ -6587,83 +6355,32 @@ impl CombatState {
         out
     }
 
-    /// Remove power `pid` from the arena and from every list that names it:
-    /// the player's legacy list, each creature's, and each co-op seat's
-    /// (an ally's list and its [`coop::SeatStash`]), so a teammate's
-    /// instance leaves no dangling uid behind.
+    /// Remove power `pid` from the arena and from every list that names it.
     pub fn drop_power(&mut self, pid: NonZeroU32) {
         self.powers.retain(|p| p.id != pid);
         self.player.powers.retain(|u| u.0 != pid);
         for c in &mut self.creatures {
             c.powers.retain(|u| u.0 != pid);
         }
-        for a in &mut self.allies {
-            a.powers.retain(|u| u.0 != pid);
-        }
-        for s in &mut self.coop.stash {
-            s.powers.retain(|u| u.0 != pid);
-        }
     }
 
     /// Count living player-side **ally** creatures (NOT counting the
-    /// player itself): summoned allies in [`Self::allies`] plus a living
-    /// Osty pet (`player.pet_uid`). Used for DieForYou / pet-aware logic.
+    /// player itself): a living Osty pet (`player.pet_uid`). Used for DieForYou / pet-aware logic.
     #[must_use]
     pub fn living_ally_count(&self) -> usize {
-        let allies = self.allies.iter().filter(|a| a.current_hp > 0).count();
         let pet_alive = self
             .player
             .pet_uid
             .and_then(|uid| self.creatures.iter().find(|c| c.id == uid.0))
             .is_some_and(|c| c.current_hp > 0);
-        allies + usize::from(pet_alive)
+        usize::from(pet_alive)
     }
 
-    /// Whether an `AnyAlly`-target card has a legal target, mirroring C#
-    /// `CardModel.CanPlay` → `NoLivingAllies` when
-    /// `PlayerCreatures.Count(IsAlive) <= 1` (`CardModel.cs:1342`).
-    /// `PlayerCreatures` is `Creatures.Where(IsPlayer)` (`CombatState.cs:292`)
-    /// — i.e. the player plus any co-op **player** allies. It does NOT include
-    /// the Osty **pet** (a pet has `IsPlayer == false`), so a DieForYou Osty
-    /// summoned by BoundPhylactery/PhylacteryUnbound must NOT make an AnyAlly
-    /// card playable. `living_ally_count` counts the pet (it is pet-aware for
-    /// DieForYou), so the AnyAlly gate uses this pet-EXCLUDING count instead.
-    /// In single-player Ironclad `allies` is always empty, so AnyAlly cards
-    /// (Coordinate/BelieveInYou/DemonicShield/…) are always unplayable — exactly
-    /// like C#. Bead `sts2-rs-6zsju`.
+    /// Whether an `AnyAlly`-target card has a legal target: always `false` in solo
+    /// (Osty pets have `IsPlayer == false`). Bead `sts2-rs-6zsju`.
     #[must_use]
-    pub fn has_any_ally_card_target(&self) -> bool {
-        self.allies.iter().any(|a| a.current_hp > 0)
-    }
-
-    /// The teammate an `AnyAlly` card lands on, as an index into
-    /// [`Self::allies`]: the one the play chose ([`crate::coop::CoopState::card_target`],
-    /// from `Action::PlayCardAtAlly` or an auto-play's roll), else the first
-    /// living ally. `None` when there is none, which is also when such a card
-    /// is unplayable ([`Self::has_any_ally_card_target`]), and when the chosen
-    /// teammate has died since the play began: C# keeps `cardPlay.Target`
-    /// (`CardModel.OnPlayWrapper` re-checks only the owner), and what lands on
-    /// a dead player is dropped (`PowerCmd.Apply` checks `CanReceivePowers`).
-    ///
-    /// A chosen seat is followed across seat swaps: it is never re-read as
-    /// `allies[0]`. While that teammate is the one seated (inside
-    /// [`crate::coop::with_card_target`]'s body) they are not an ally of
-    /// themself, so this is `None`; no handler asks there today.
-    ///
-    /// C# lets the player pick any living teammate (`NTargetManager.cs:524`).
-    /// With two players there is only one, and the play names none.
-    #[must_use]
-    pub fn any_ally_card_target(&self) -> Option<u8> {
-        if let Some(seat) = self.coop.card_target {
-            let i = crate::coop::ally_of_seat(self, seat)?;
-            return if self.allies[i].current_hp > 0 {
-                u8::try_from(i).ok()
-            } else {
-                None
-            };
-        }
-        let i = self.allies.iter().position(|a| a.current_hp > 0)?;
-        u8::try_from(i).ok()
+    pub const fn has_any_ally_card_target(&self) -> bool {
+        false
     }
 
     /// Sum the player's instances of `kind` across the mirror+legacy
@@ -6823,31 +6540,9 @@ impl CombatState {
         pet_uid
     }
 
-    /// [`Self::restore_osty`] for the co-op teammate `allies[ally]` (GH #1017).
-    ///
-    /// The pet joins the shared creature arena and the teammate's seat points
-    /// at it (`pet_uid` is per seat: [`coop::swap_seat`] swaps it with the rest
-    /// of their [`PlayerCombatState`]). Seated, they are its owner like we are
-    /// ours: the `DieForYou` redirect, Osty attacks and summons all read
-    /// `state.player.pet_uid`.
-    ///
-    /// # Panics
-    /// If `ally` is out of range.
-    pub fn restore_ally_osty(
-        &mut self,
-        ally: usize,
-        hp: i32,
-        max_hp: i32,
-        block: i32,
-    ) -> CreatureUid {
-        let pet_uid = self.spawn_restored_osty(hp, max_hp, block);
-        self.allies[ally].pet_uid = Some(pet_uid);
-        pet_uid
-    }
-
     /// The recorded Osty creature, pushed onto the arena with its `DieForYou`
-    /// link and no other effect; the caller points the owning seat's `pet_uid`
-    /// at it ([`Self::restore_osty`], [`Self::restore_ally_osty`]).
+    /// link and no other effect; the caller points `state.player.pet_uid`
+    /// at it ([`Self::restore_osty`]).
     fn spawn_restored_osty(&mut self, hp: i32, max_hp: i32, block: i32) -> CreatureUid {
         let max_hp = max_hp.max(1);
         let raw =
@@ -7521,10 +7216,6 @@ impl CombatState {
         // Niche cursor is unaffected. Identity for every other species
         // (bead `sts2-rs-8mpo1`).
         let hp = species.finalize_spawn_max_hp(hp, taken, self.ascension);
-        // C# `CreateCreature` → `ScaleMonsterHpForMultiplayer`: every monster
-        // created in a multiplayer fight, summons included, after the unique-HP
-        // roll.
-        let hp = crate::coop::scale_for_players(self, hp);
         self.creatures.push(Creature {
             id,
             current_hp: self.fur_coat_spawn_hp(hp),
@@ -7582,15 +7273,7 @@ impl CombatState {
         for &(kind, base) in species.on_spawn_self_buffs() {
             let amount =
                 species.on_spawn_self_buff_amount(kind, base, self.ascension, self.game_version);
-            if crate::coop::tracks_applier_seat(kind) {
-                // Co-op: one instance per player it targets (Aeonglass's
-                // WitheringPresence, `foreach opponent`).
-                crate::coop::each_player(self, |state| {
-                    crate::card_effects::apply_power_to_creature(state, uid, kind, amount);
-                });
-            } else {
-                crate::card_effects::apply_power_to_creature(self, uid, kind, amount);
-            }
+            crate::card_effects::apply_power_to_creature(self, uid, kind, amount);
         }
         // Bead `sts2-rs-ybtmu`: per-species static on-spawn powers the
         // monster lands on its opponents (the player) — C# `AfterAddedToRoom`
@@ -7599,16 +7282,13 @@ impl CombatState {
         // Creature uid; a no-op if the player creature is not yet wired.
         let opponent_debuffs = species.on_spawn_opponent_debuffs();
         if !opponent_debuffs.is_empty() {
-            // Co-op: on every player (`GetOpponentsOf(Creature)`).
-            crate::coop::each_player(self, |state| {
-                if let Some(player_uid) = state.player.creature_uid {
-                    for &(kind, amount) in opponent_debuffs {
-                        crate::card_effects::apply_power_to_creature(
-                            state, player_uid, kind, amount,
-                        );
-                    }
+            if let Some(player_uid) = self.player.creature_uid {
+                for &(kind, amount) in opponent_debuffs {
+                    crate::card_effects::apply_power_to_creature(
+                        self, player_uid, kind, amount,
+                    );
                 }
-            });
+            }
         }
         // Bead `sts2-rs-caz92`: per-species static on-spawn block grant
         // mirrors C# `CreatureCmd.GainBlock` inside `AfterAddedToRoom`.
@@ -8014,16 +7694,6 @@ impl CombatState {
     /// `sts2-rl-agent@01c094d:sts2_env/run/run_state.py::
     /// RunState.duplicate_last_added_card` at lines 463-467:
     ///
-    /// ```python
-    /// def duplicate_last_added_card(self) -> bool:
-    ///     if not self.deck:
-    ///         return False
-    ///     self.add_card_instance_to_deck(
-    ///         self.deck[-1].clone(20_000_000 + len(self.deck))
-    ///     )
-    ///     return True
-    /// ```
-    ///
     /// The Python `clone(seed)` produces a distinct `CardInstance` with
     /// a fresh `uid_seed`. The Rust port at this pin clones only the
     /// `CardId` (the discriminant) — per-instance state lives in
@@ -8066,10 +7736,8 @@ impl CombatState {
     ///   pending choice is opened.
     /// * `min_select` and `max_select` are clamped so that
     ///   `max_select >= min_select` and `max_select <= options.len()`.
-    /// * If a pending choice is already open, this call **overwrites**
-    ///   it. Python's `request_card_choice` asserts no nested choice;
-    ///   the Rust port logs nothing today (no log surface) but the
-    ///   parity harness should never trigger nesting at the pin.
+    /// * An open choice cannot be overwritten; nested continuations resume
+    ///   after the parent request is consumed or explicitly parked.
     /// C# `CardSelectCmd.FromHand` (CardSelectCmd.cs:475) and
     /// `FromHandForDiscard` (which routes through `FromHand`) auto-resolve —
     /// selecting every candidate without surfacing a player prompt — when
@@ -8098,16 +7766,18 @@ impl CombatState {
         let auto = Self::kind_autoresolves_when_forced(pc.kind)
             && !pc.can_skip
             && pc.min_select >= 1
-            && (pc.options.len() as u8) <= pc.min_select;
-        self.pending_choice = Some(pc);
+            && pc.options.len() <= usize::from(pc.min_select);
+        assert!(
+            self.pending_choice.is_none(),
+            "Cannot overwrite a pending choice"
+        );
         if auto {
-            let all: Vec<u8> = self
-                .pending_choice
-                .as_ref()
-                .map(|p| (0..p.options.len() as u8).collect())
-                .unwrap_or_default();
-            let _ = resolve_choice_action(self, &all, false);
+            let all: SmallVec<[u8; 4]> = (0..pc.options.len() as u8).collect();
+            let _ = resolve_choice_atomic_inner(self, pc, &all, false);
+            return;
         }
+        self.choice_protocol.open(true);
+        self.pending_choice = Some(pc);
     }
 
     pub fn request_card_choice(
@@ -8201,43 +7871,6 @@ impl CombatState {
         });
     }
 
-    /// Push one uniformly-sampled non-event, character-compatible potion
-    /// onto `self.player.potions`. Returns `true` when a potion was added,
-    /// `false` when the belt is at the player's
-    /// [`PlayerCombatState::effective_potion_slots`] cap (C#
-    /// `Player.MaxPotionCount`) or the eligible pool is empty.
-    ///
-    /// Mirrors Python `CombatState.procure_random_potion` at
-    /// `sts2-rl-agent@01c094d:sts2_env/core/combat.py:1835` in the
-    /// `in_combat=True` branch (event-only filter + character-lock).
-    /// Used by [`crate::CombatState::fill_empty_potion_slots`] and the
-    /// `Alchemize` colorless card. Bead `sts2-rs-70anj.3.12`.
-    pub fn procure_random_potion(&mut self) -> bool {
-        use crate::potions::PotionKind;
-
-        if self.player.potions.len() >= self.player.effective_potion_slots() {
-            return false;
-        }
-        let player_char = self.player.character;
-        let pool: smallvec::SmallVec<[PotionKind; 64]> = PotionKind::ALL
-            .iter()
-            .copied()
-            .filter(|p| !p.is_event_only())
-            .filter(|p| match (p.character_lock(), player_char) {
-                (None, _) => true,
-                (Some(_), None) => false,
-                (Some(locked), Some(owned)) => locked == owned,
-            })
-            .collect();
-        if pool.is_empty() {
-            return false;
-        }
-        let pick = pool[self.rng.next_int_exclusive(0, pool.len() as i32) as usize];
-        // First-free-slot insert (C# AddPotionInternal), not append — keeps
-        // the visible belt in physical-slot order after mid-combat drinks.
-        self.try_procure_potion(pick)
-    }
-
     /// Combat-side C# `PotionCmd.TryToProcure` (`PotionCmd.cs:28-53`): the
     /// `Hook.ShouldProcurePotion` veto first, then `AddPotionInternal` into
     /// the first open slot. Sozu is the only `ShouldProcurePotion` override
@@ -8284,39 +7917,6 @@ impl CombatState {
                 -BELT_BUCKLE_DEXTERITY,
             );
         }
-    }
-
-    /// Fill empty potion slots with random potions until the belt hits
-    /// the player's [`PlayerCombatState::effective_potion_slots`] cap or
-    /// the eligible pool empties. Returns the number actually filled.
-    ///
-    /// Mirrors C# `EntropicBrew.OnUse` (`while Owner.HasOpenPotionSlots`,
-    /// `MegaCrit.Sts2.Core.Models.Potions/EntropicBrew.cs:21`), where
-    /// `HasOpenPotionSlots` is `_potionSlots.Any(p => p == null)` and
-    /// `_potionSlots.Count == Player.MaxPotionCount` (default
-    /// `initialMaxPotionSlotCount == 3`,
-    /// `MegaCrit.Sts2.Core.Entities.Players/Player.cs:30`). Bead
-    /// `sts2-rs-eysmt`: previously this collapsed to the hard
-    /// [`MAX_POTIONS`](crate::potions::MAX_POTIONS) (= 5) because the
-    /// combat-side carried no slot cap, so EntropicBrew over-filled a
-    /// 3-slot belt to 5 and surfaced `use_potion` slots 3/4 C# never
-    /// emits. Original port pin: `sts2-rs-70anj.3.12`.
-    ///
-    /// NOT RNG-faithful: it rolls one uniform pick off the combat-local
-    /// `rng` over the in-combat pool, whereas C# EntropicBrew / DelicateFrond
-    /// roll `CreateRandomPotionOutOfCombat` off `CombatPotionGeneration`.
-    /// Production callers use `sts2_content::potions::all::entropic_brew_fill_belt`
-    /// instead (GH #1054).
-    pub fn fill_empty_potion_slots(&mut self) -> i32 {
-        let cap = self.player.effective_potion_slots();
-        let mut filled = 0i32;
-        while self.player.potions.len() < cap {
-            if !self.procure_random_potion() {
-                break;
-            }
-            filled += 1;
-        }
-        filled
     }
 }
 
@@ -8488,9 +8088,6 @@ impl CombatState {
             // listener to veto, and `card_effect_draw_blocked` checks NoDraw
             // before Fiddle, so NoDraw is the preventer exactly when it is
             // present. The turn-start hand draw never reaches here.
-            if crate::event_log::armed(self) && self.player_power_amount(PowerKind::NoDraw) > 0 {
-                crate::event_log::flash_player_power(self, PowerKind::NoDraw);
-            }
             return 0;
         }
         // Card-effect draws are `fromHandDraw = false` in C# — so Speedster
@@ -8737,7 +8334,6 @@ impl CombatState {
                 break;
             }
             // Bead `sts2-rs-09x5n` (F2): defers the random choice to here
-            // under `deferred_draw_order` (byte-identical `draw.remove(0)`
             // otherwise) — keeps the Stratagem-suspend draw loop consistent
             // with `cards::draw`/`cards::draw_signaling`.
             let uid = crate::cards::pop_next_card(&mut self.player, &mut self.run_rng.shuffle);
@@ -9611,22 +9207,6 @@ impl CombatState {
         // Event log (C# `CardDrawnEntry`), one row per card in draw order.
         // This is the single funnel for cards landing in hand, and it already
         // carries C#'s `FromHandDraw` discriminator.
-        if crate::event_log::armed(self) {
-            for &uid in &drawn {
-                let Some(card) = self.cards.get(uid.0.get() as usize - 1) else {
-                    continue;
-                };
-                let (card_id, upgraded) = (card.card_id, card.upgraded);
-                crate::event_log::record(
-                    self,
-                    crate::event_log::EventLogEntry::CardDrawn {
-                        card: card_id,
-                        upgraded,
-                        from_hand_draw,
-                    },
-                );
-            }
-        }
 
         // C# `Hook.AfterCardDrawn` (Hook.cs:345-361, v0.107.1 and v0.111.0)
         // runs two passes, each a fresh `IterateCombatHookListeners`: every
@@ -9900,10 +9480,6 @@ impl CombatState {
         last: u32,
     ) -> smallvec::SmallVec<[(NonZeroU32, PowerKind); 4]> {
         let mine = self.player_power_uids();
-        // Co-op: only the drawer's Automation counts its draws
-        // (`AutomationPower.cs`: `card.Owner == Owner.Player`); a waiting
-        // teammate's row stays in the arena.
-        let seated = crate::coop::has_seats(self);
         let cacophony_live = self.game_version >= crate::GameVersion::V0_111_0;
         let mut out: smallvec::SmallVec<[(NonZeroU32, PowerKind); 4]> = smallvec::SmallVec::new();
         for p in &self.powers {
@@ -9918,7 +9494,7 @@ impl CombatState {
                 // No owner gate (`CacophonyPower.AfterCardDrawn`); the kind
                 // only exists from v0.111.0.
                 PowerKind::Cacophony => cacophony_live,
-                PowerKind::Automation => !seated || mine.contains(&PowerUid(p.id)),
+                PowerKind::Automation => true,
                 _ => mine.contains(&PowerUid(p.id)),
             };
             if listens {
@@ -9976,7 +9552,6 @@ impl CombatState {
                     }
                 });
                 if fired {
-                    crate::event_log::flash_player_power(self, PowerKind::Automation);
                     self.gain_energy(instance_amount);
                 }
             }
@@ -10015,7 +9590,6 @@ impl CombatState {
                 if amount <= 0 {
                     return false;
                 }
-                crate::event_log::flash_player_power(self, PowerKind::CorrosiveWave);
                 for enemy_uid in self.enemy_uids.clone() {
                     let alive = self
                         .creatures
@@ -10056,7 +9630,6 @@ impl CombatState {
                 if !ethereal {
                     return false;
                 }
-                crate::event_log::flash_player_power(self, PowerKind::Pagestorm);
                 crate::cards::draw_via_state(self, amount);
             }
             // `IterationPower.AfterCardDrawn`: a Status, while this turn's
@@ -10074,7 +9647,6 @@ impl CombatState {
                 if !first_status {
                     return false;
                 }
-                crate::event_log::flash_player_power(self, PowerKind::Iteration);
                 crate::cards::draw_via_state(self, amount);
             }
             // v0.111.0 `CacophonyPower.AfterCardDrawn`: every card drawn (no
@@ -10299,20 +9871,6 @@ impl CombatState {
     /// Mirrors `sts2-rl-agent@01c094d:sts2_env/core/combat.py::
     /// CombatState.exhaust_from_draw_pile` (lines 1274-1284):
     ///
-    /// ```python
-    /// def exhaust_from_draw_pile(self, owner: Creature, count: int) -> None:
-    ///     from sts2_env.core.hooks import fire_after_card_exhausted
-    ///
-    ///     zones = self._zones_for_creature(owner)
-    ///     for _ in range(max(0, count)):
-    ///         self._shuffle_if_needed(owner)
-    ///         if not zones["draw"]:
-    ///             break
-    ///         card = zones["draw"].pop(0)
-    ///         zones["exhaust"].append(card)
-    ///         fire_after_card_exhausted(card, self)
-    /// ```
-    ///
     /// Python's `fire_after_card_exhausted` walks power-listeners
     /// BEFORE relic-listeners (`hooks.py:351-355`); the Rust dual-fire
     /// preserves that order (hooks bus, then relic-effects bus).
@@ -10454,7 +10012,7 @@ impl CombatState {
             // moves: after the reshuffle and its reactions (The Abacus' block
             // firing Juggernaut can end the combat there), as C# checks only
             // once `CardCmd.Exhaust` is called (`CardCmd.cs:239`). Before the
-            // pop, which under BeliefDraw reads the Shuffle stream.
+            // pop.
             if !crate::combat_loop::exhaust_may_begin(self) {
                 break;
             }
@@ -10533,12 +10091,10 @@ impl CombatState {
         // before `CardCmd.Exhaust`, whose check (`CardCmd.cs:239`) runs only
         // then: the reshuffle's reactions (The Abacus' block firing
         // Juggernaut) can end the combat in between. Checked before the pick,
-        // which under BeliefDraw reads the Shuffle stream.
         if self.player.draw.is_empty() || !crate::combat_loop::exhaust_may_begin(self) {
             return;
         }
         // GH #785: both picks go through the pile helpers, so under
-        // BeliefDraw "the first non-Innate card" / "the top card" are chance
         // events over the unknown middle rather than its lowest-uid card.
         let first_non_innate = if skip_innate {
             let cards = &self.cards;
@@ -10565,7 +10121,6 @@ impl CombatState {
     /// Caller must ensure the draw pile is non-empty. Shared exhaust-one body.
     ///
     /// GH #785: the pop goes through [`crate::cards::pop_top_card`], so
-    /// under BeliefDraw the exhausted card is a chance event over the
     /// unknown middle (not its lowest-uid card), and its pin is cleared.
     fn exhaust_one_from_draw_top(&mut self) {
         let uid = crate::cards::pop_top_card(&mut self.player, &mut self.run_rng.shuffle);
@@ -10737,13 +10292,6 @@ impl CombatState {
         assert!(
             probe == *self,
             "J02 presence gate skipped {sweep}, but its ungated walk changes the state"
-        );
-        assert!(
-            probe
-                .combat_log
-                .event_log
-                .same_contents(&self.combat_log.event_log),
-            "J02 presence gate skipped {sweep}, but its ungated walk writes the event log"
         );
     }
 
@@ -10943,16 +10491,6 @@ impl CombatState {
     /// CombatState.move_card_to_hand` / `move_card_to_creature_hand`
     /// (lines 1679-1691):
     ///
-    /// ```python
-    /// def move_card_to_creature_hand(self, creature, card):
-    ///     self._remove_card_from_piles(card)
-    ///     ...
-    ///     if len(zones["hand"]) < MAX_HAND_SIZE:
-    ///         zones["hand"].append(card)
-    ///     else:
-    ///         zones["discard"].append(card)
-    /// ```
-    ///
     /// Bead `sts2-rs-grne`. Required by `ParticleWall`'s
     /// resolve→hand reroute (the currently-resolving card lives in
     /// `play` while the card-play pipeline is mid-resolution; this
@@ -10981,19 +10519,6 @@ impl CombatState {
     /// CombatState.insert_card_into_draw_pile` /
     /// `insert_card_into_creature_draw_pile` (lines 1734-1753):
     ///
-    /// ```python
-    /// def insert_card_into_creature_draw_pile(
-    ///     self, creature, card, *, random_position=False,
-    /// ) -> None:
-    ///     self._remove_card_from_piles(card)
-    ///     ...
-    ///     if random_position:
-    ///         insert_at = self.rng.next_int(0, len(zones["draw"]))
-    ///         zones["draw"].insert(insert_at, card)
-    ///     else:
-    ///         zones["draw"].insert(0, card)
-    /// ```
-    ///
     /// Bead `sts2-rs-grne`. NOTE (final-review finding, bead
     /// `sts2-rs-ztl78`): despite the doc history above, `ShiningStrike`'s
     /// return-to-top epilogues route through their OWN inline pinned insert
@@ -11012,15 +10537,6 @@ impl CombatState {
             return;
         }
         if random_position {
-            // Bead `sts2-rs-09x5n` (F2 `HiddenInfoMode::BeliefDraw`,
-            // lightspeed `CardPile` port): under a deferred-draw-order pile
-            // there is no physical position for a random index to land in
-            // — fold `uid` into the canonical (uid-sorted) unknown segment
-            // instead, consuming no RNG.
-            if self.player.deferred_draw_order {
-                crate::cards::insert_into_unknown_sorted(&mut self.player, uid);
-                return;
-            }
             let len = self.player.draw.len();
             // C# `CardPilePosition.Random` samples `RunState.Rng.Shuffle
             // .NextInt(Cards.Count + 1)` (CardPileCmd.cs:433) — the SHUFFLE
@@ -11164,16 +10680,20 @@ impl CombatState {
 // safety property we want — collapsing look-alike arms to a wildcard
 // would silently swallow new variants.
 pub fn apply(state: &mut CombatState, action: Action) -> StepResult {
+    if let Action::ResolveChoice { selection } = &action {
+        if !state
+            .pending_choice
+            .as_ref()
+            .is_some_and(|pc| pc.accepts_incremental(selection))
+        {
+            return StepResult::InvalidTarget;
+        }
+    }
     let mut result = apply_action(state, action);
     // A select a kill's `AfterDeath` parked mid-flow opens now that the
     // action is done (see [`ParkedHookChoice`]).
     if surface_parked_hook_choice(state) {
         result = StepResult::PendingChoice;
-    }
-    // A joint search's teammate who ends the fight hands the seat back, so a
-    // finished state is always read from our seat.
-    if state.is_over && state.coop.joint_acting.is_some() {
-        coop::joint_unseat(state);
     }
     result
 }
@@ -11196,9 +10716,6 @@ fn apply_action(state: &mut CombatState, action: Action) -> StepResult {
             // match; they fall through `AscendersBane` exhaustively until
             // each is ported under the P6 umbrella.
             combat_loop::play_card(state, hand_index, target)
-        }
-        Action::PlayCardAtAlly { hand_index, ally } => {
-            combat_loop::play_card_at_ally(state, hand_index, ally)
         }
         Action::EndTurn => {
             // Action::EndTurn is only valid mid-play. Out-of-phase
@@ -11250,9 +10767,14 @@ fn apply_action(state: &mut CombatState, action: Action) -> StepResult {
         Action::DrinkPotion {
             potion_slot,
             target,
-        } => drink_potion(state, potion_slot, target, None),
-        Action::DrinkPotionAtAlly { potion_slot, ally } => {
-            drink_potion(state, potion_slot, None, Some(ally))
+        } => drink_potion(state, potion_slot, target),
+        Action::DiscardPotion { potion_slot } => {
+            let slot = usize::from(potion_slot);
+            if slot >= state.player.potions.len() {
+                return StepResult::InvalidTarget;
+            }
+            state.player.remove_potion_at(slot);
+            StepResult::Advanced
         }
         Action::Channel { orb, .. } => {
             // Bead sts2-rs-spy (P7-7). Direct channel for scripted-play
@@ -11304,13 +10826,11 @@ fn end_combat_after_pick(state: &mut CombatState, result: StepResult) -> StepRes
     result
 }
 
-/// Drink the potion in `potion_slot` ([`Action::DrinkPotion`]), or throw it
-/// at teammate `allies[ally]` ([`Action::DrinkPotionAtAlly`]).
+/// Drink the potion in `potion_slot` ([`Action::DrinkPotion`]).
 fn drink_potion(
     state: &mut CombatState,
     potion_slot: u8,
     target: Option<u8>,
-    ally: Option<u8>,
 ) -> StepResult {
     // Phase 7 (sts2-rs-mvsu): wire per-potion effect dispatch
     // through the `potion_effects` registry installed by
@@ -11355,14 +10875,6 @@ fn drink_potion(
     // it, and the `sts2-rs-czfg` no-op livelock stays impossible.
     // A8 audit §7a.
     if state.player.potions[slot].is_automatic() {
-        return StepResult::InvalidTarget;
-    }
-    // A throw needs an `AnyPlayer` potion and a living teammate (C#
-    // `PotionModel.CanThrowAtAlly` / `IsValidTarget`); otherwise it is
-    // refused, changing nothing.
-    if ally.is_some_and(|ally| {
-        !crate::coop::potion_throw_targets(state, state.player.potions[slot]).contains(&ally)
-    }) {
         return StepResult::InvalidTarget;
     }
     // Resolve a default target for targeted (`AnyEnemy`) potions
@@ -11410,21 +10922,7 @@ fn drink_potion(
     // Leaves the physical belt slot empty (C# RemovePotionInternal)
     // so a later drop refills THIS slot, listing before later slots.
     let kind = state.player.remove_potion_at(slot);
-    if let Some(ally) = ally {
-        // Thrown: the body runs with the teammate seated, on whom every
-        // `AnyPlayer` potion acts (C# `OnUse(target)` reads `target` /
-        // `target.Player` only; the drinker is just the powers' applier).
-        // None of them opens a choice, so the swap closes again here.
-        crate::coop::with_ally_seated(state, usize::from(ally), |state| {
-            let _ = potion_effects::dispatch(state, kind, resolved_target);
-        });
-        debug_assert!(
-            state.pending_choice.is_none(),
-            "{kind:?} thrown opened a choice"
-        );
-    } else {
-        let _ = potion_effects::dispatch(state, kind, resolved_target);
-    }
+    let _ = potion_effects::dispatch(state, kind, resolved_target);
     // C# `PotionModel.OnUseWrapper` (PotionModel.cs:291-342) fires
     // `Hook.AfterPotionUsed` (`:338`) only after `await OnUse(...)`
     // (`:327`) fully completes — INCLUDING any card-select the potion
@@ -11522,6 +11020,12 @@ fn drink_potion(
 /// matches [`apply`]'s top-level `Action::ResolveChoice` path (the normal
 /// `play_card` deferral flush).
 pub fn resolve_choice_atomic_apply(state: &mut CombatState, selection: &[u8]) -> StepResult {
+    let Some(pc) = state.pending_choice.as_ref() else {
+        return StepResult::InvalidTarget;
+    };
+    if !pc.accepts_atomic(selection) {
+        return StepResult::InvalidTarget;
+    }
     // A select the enemy side captured (GH #1129) is answered by rerunning
     // that side, as `apply(Action::ResolveChoice)` does. Resolving it here
     // instead applied the pick to the captured state and dropped the rest of
@@ -11634,6 +11138,13 @@ pub(crate) fn resolve_choice_action(
     selection: &[u8],
     flush_played: bool,
 ) -> StepResult {
+    if state
+        .pending_choice
+        .as_ref()
+        .is_some_and(|pc| pc.kind.route() != choice_protocol::ChoiceRoute::Combat)
+    {
+        return StepResult::InvalidTarget;
+    }
     let Some(mut pc) = state.pending_choice.take() else {
         // No open choice: legal_actions wouldn't emit this, but
         // a malformed scripted input could. Treat as a no-op so
@@ -11768,7 +11279,7 @@ fn resume_owed_auto_plays(state: &mut CombatState, owed: OwedAutoPlays) -> bool 
         // `StableShuffle`s the draw pile off `Rng.Shuffle` each time
         // (Catastrophe.cs:23-34) — so it runs here too.
         if let Some(cont) = frame.continuation.take() {
-            (cont.resume_fn)(state, &cont);
+            cont.resume_fn.call(state, &cont);
             if let Some(next) = state.pending_autoplay_resume.as_mut() {
                 // The loop re-parked its remainder in the top slot. It belongs
                 // to this frame, whose tail must wait for it.
@@ -11819,7 +11330,7 @@ fn resume_owed_auto_plays(state: &mut CombatState, owed: OwedAutoPlays) -> bool 
     // Runs even once combat is over, for the same reason as the frame loop
     // above: the C# loop keeps iterating (and shuffling) past the end.
     if let Some(cont) = continuation {
-        (cont.resume_fn)(state, &cont);
+        cont.resume_fn.call(state, &cont);
     }
     state.pending_autoplay_resume.is_some()
 }
@@ -11834,12 +11345,29 @@ fn resume_owed_auto_plays(state: &mut CombatState, owed: OwedAutoPlays) -> bool 
 ///
 /// **Parity invariant (bead `sts2-rs-sopgf`).** The sequential multi-pick
 /// accumulation in [`resolve_choice_action`] and the replay/oracle drivers
-/// (`RunManager::resolve_combat_choice_selection`, `CombatResolveChoiceTakeFirst`,
+/// (`RunManager::resolve_combat_choice_selection`, `CombatResolveChoiceSelection`,
 /// and the `apply(Action::ResolveChoice)` len >= 2 back-compat path) BOTH funnel
 /// here with the IDENTICAL full index set the C# multi-select produced.
 /// Intermediate re-opens fire no effects, so the end state is byte-identical to
 /// a single atomic resolve — which is what keeps C#-vs-Rust parity intact.
-fn resolve_choice_atomic(
+pub(crate) fn resolve_choice_atomic(
+    state: &mut CombatState,
+    pc: PendingChoice,
+    selection: &[u8],
+    flush_played: bool,
+) -> StepResult {
+    let previous = state.choice_protocol.parent;
+    if let Some(frame) = state.choice_protocol.pending.take() {
+        state.choice_protocol.parent = choice_protocol::ParentRef::Choice {
+            request: frame.request,
+        };
+    }
+    let result = resolve_choice_atomic_inner(state, pc, selection, flush_played);
+    state.choice_protocol.parent = previous;
+    result
+}
+
+fn resolve_choice_atomic_inner(
     state: &mut CombatState,
     pc: PendingChoice,
     selection: &[u8],
@@ -11847,125 +11375,109 @@ fn resolve_choice_atomic(
 ) -> StepResult {
     match pc.kind {
         ChoiceKind::PutBack => resolve_putback_choice(state, &pc, selection),
-                ChoiceKind::AddGeneratedToHand => {
-                    resolve_add_generated_choice(state, &pc, selection, false, false);
-                }
-                ChoiceKind::AddGeneratedRetainedToHand => {
-                    resolve_add_generated_choice(state, &pc, selection, true, false);
-                }
-                ChoiceKind::AddGeneratedFreeToHand => {
-                    resolve_add_generated_choice(state, &pc, selection, false, true);
-                }
-                ChoiceKind::UpgradeInHand => resolve_upgrade_in_hand(state, &pc, selection),
-                ChoiceKind::AddFromDrawByType => {
-                    resolve_add_from_draw_by_type(state, &pc, selection);
-                    if pc.post_effect == Some(PostChoiceEffect::DiscardUnpickedFromDraw) {
-                        // `topCards.Except(picked)`: draw-pile order, not the
-                        // (Rarity, Id)-sorted grid order.
-                        let unpicked: SmallVec<[CardUid; 8]> = pc
-                            .options
-                            .iter()
-                            .enumerate()
-                            .filter(|(i, _)| !selection.contains(&(*i as u8)))
-                            .filter_map(|(_, o)| o.card_uid)
-                            .collect();
-                        let rest: SmallVec<[CardUid; 8]> = state
-                            .player
-                            .draw
-                            .iter()
-                            .copied()
-                            .filter(|u| unpicked.contains(u))
-                            .collect();
-                        crate::card_effects::discard_draw_cards_with_hooks(state, &rest);
-                    }
-                }
-                ChoiceKind::AddFromDiscardFree => {
-                    resolve_add_from_discard_free(state, &pc, selection);
-                }
-                ChoiceKind::AddFromDiscardToHand => {
-                    resolve_add_from_discard_to_hand(state, &pc, selection);
-                }
-                ChoiceKind::ApplyRetainInHand => {
-                    resolve_apply_retain_in_hand(state, &pc, selection);
-                }
-                ChoiceKind::ApplySlyInHand => {
-                    resolve_apply_sly_in_hand(state, &pc, selection);
-                }
-                ChoiceKind::ApplyEtherealInHand => {
-                    resolve_apply_ethereal_in_hand(state, &pc, selection);
-                }
-                ChoiceKind::TransformInHandToMinionStrike => {
-                    resolve_transform_in_hand_to_minion_strike(state, &pc, selection);
-                }
-                ChoiceKind::TransformInHandToMinionSacrifice => {
-                    resolve_transform_in_hand_to_minion_sacrifice(state, &pc, selection);
-                }
-                ChoiceKind::TransfigureCardInHand => {
-                    resolve_transfigure_card_in_hand(state, &pc, selection);
-                }
-                ChoiceKind::TransformDrawCardToSoul => {
-                    resolve_transform_draw_card_to_soul(state, &pc, selection);
-                }
-                ChoiceKind::TransformDrawCardsToMinionDiveBomb => {
-                    resolve_transform_draw_cards_to_minion_dive_bomb(state, &pc, selection);
-                }
-                ChoiceKind::CloneChosenCardNextTurn => {
-                    resolve_clone_chosen_card_next_turn(state, &pc, selection);
-                }
-                ChoiceKind::DiscardFromHand => {
-                    resolve_discard_from_hand(state, &pc, selection);
-                }
-                ChoiceKind::ExhaustFromHand => {
-                    resolve_exhaust_from_hand(state, &pc, selection);
-                }
-                ChoiceKind::DiscardFromHandAndDraw => {
-                    resolve_discard_from_hand_and_draw(state, &pc, selection);
-                }
-                ChoiceKind::MakeFreeInHand => {
-                    resolve_make_free_in_hand(state, &pc, selection);
-                }
-                ChoiceKind::MonsterCurseSelect => {
-                    resolve_monster_curse_select(state, &pc, selection);
-                }
-                ChoiceKind::AddFromDrawToHand => {
-                    resolve_add_from_draw_to_hand(state, &pc, selection);
-                    // A Stratagem shuffle select: the relic `AfterShuffle`
-                    // listeners it held back run now, before the draw resumes.
-                    state.fire_deferred_after_shuffle_relics();
-                    // Then the rest of whatever shuffled (Toasty Mittens).
-                    apply_post_choice_effect(state, pc.post_effect);
-                }
-                ChoiceKind::ForegoneConclusionFromDraw => {
-                    resolve_foregone_conclusion_from_draw(state, &pc, selection);
-                }
-                ChoiceKind::RetainAtTurnEnd => {
-                    resolve_retain_at_turn_end(state, &pc, selection);
-                }
-                ChoiceKind::AutoPlaySkillFromHand => {
-                    resolve_auto_play_skill_from_hand(state, &pc, selection);
-                }
-                ChoiceKind::CardSelect
-                | ChoiceKind::ExhaustPile
-                | ChoiceKind::OrbSlot
-                | ChoiceKind::EnemyTarget
-                // `PaelsToothStash` is a run-side choice resolved
-                // via `RunState::resolve_paels_tooth_stash`; if it
-                // ever surfaces in the combat-side resolver it's a
-                // misroute, so the no-op arm here matches the
-                // same swallow-and-continue policy as the other
-                // unimplemented variants (bead `sts2-rs-n7tha`).
-                | ChoiceKind::PaelsToothStash => {
-                    // Sub-beads will land per-kind dispatch (Forethought,
-                    // Armaments, Exhume, Discovery, ...). Keeping the
-                    // pending_choice cleared (already done by `.take()`)
-                    // so the rollout doesn't loop, but logging would be
-                    // ideal — the assertion below is a hard `unimplemented!`
-                    // when invoked from production code paths. Disabled in
-                    // favor of a no-op so existing tests using the default
-                    // `CardSelect` placeholder still terminate; the bead
-                    // body documents that real handlers replace this arm.
-                }
+        ChoiceKind::AddGeneratedToHand => {
+            resolve_add_generated_choice(state, &pc, selection, false, false);
+        }
+        ChoiceKind::AddGeneratedRetainedToHand => {
+            resolve_add_generated_choice(state, &pc, selection, true, false);
+        }
+        ChoiceKind::AddGeneratedFreeToHand => {
+            resolve_add_generated_choice(state, &pc, selection, false, true);
+        }
+        ChoiceKind::UpgradeInHand => resolve_upgrade_in_hand(state, &pc, selection),
+        ChoiceKind::AddFromDrawByType => {
+            resolve_add_from_draw_by_type(state, &pc, selection);
+            if pc.post_effect == Some(PostChoiceEffect::DiscardUnpickedFromDraw) {
+                // `topCards.Except(picked)`: draw-pile order, not the
+                // (Rarity, Id)-sorted grid order.
+                let unpicked: SmallVec<[CardUid; 8]> = pc
+                    .options
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !selection.contains(&(*i as u8)))
+                    .filter_map(|(_, o)| o.card_uid)
+                    .collect();
+                let rest: SmallVec<[CardUid; 8]> = state
+                    .player
+                    .draw
+                    .iter()
+                    .copied()
+                    .filter(|u| unpicked.contains(u))
+                    .collect();
+                crate::card_effects::discard_draw_cards_with_hooks(state, &rest);
             }
+        }
+        ChoiceKind::AddFromDiscardFree => {
+            resolve_add_from_discard_free(state, &pc, selection);
+        }
+        ChoiceKind::AddFromDiscardToHand => {
+            resolve_add_from_discard_to_hand(state, &pc, selection);
+        }
+        ChoiceKind::ApplyRetainInHand => {
+            resolve_apply_retain_in_hand(state, &pc, selection);
+        }
+        ChoiceKind::ApplySlyInHand => {
+            resolve_apply_sly_in_hand(state, &pc, selection);
+        }
+        ChoiceKind::ApplyEtherealInHand => {
+            resolve_apply_ethereal_in_hand(state, &pc, selection);
+        }
+        ChoiceKind::TransformInHandToMinionStrike => {
+            resolve_transform_in_hand_to_minion_strike(state, &pc, selection);
+        }
+        ChoiceKind::TransformInHandToMinionSacrifice => {
+            resolve_transform_in_hand_to_minion_sacrifice(state, &pc, selection);
+        }
+        ChoiceKind::TransfigureCardInHand => {
+            resolve_transfigure_card_in_hand(state, &pc, selection);
+        }
+        ChoiceKind::TransformDrawCardToSoul => {
+            resolve_transform_draw_card_to_soul(state, &pc, selection);
+        }
+        ChoiceKind::TransformDrawCardsToMinionDiveBomb => {
+            resolve_transform_draw_cards_to_minion_dive_bomb(state, &pc, selection);
+        }
+        ChoiceKind::CloneChosenCardNextTurn => {
+            resolve_clone_chosen_card_next_turn(state, &pc, selection);
+        }
+        ChoiceKind::DiscardFromHand => {
+            resolve_discard_from_hand(state, &pc, selection);
+        }
+        ChoiceKind::ExhaustFromHand => {
+            resolve_exhaust_from_hand(state, &pc, selection);
+        }
+        ChoiceKind::DiscardFromHandAndDraw => {
+            resolve_discard_from_hand_and_draw(state, &pc, selection);
+        }
+        ChoiceKind::MakeFreeInHand => {
+            resolve_make_free_in_hand(state, &pc, selection);
+        }
+        ChoiceKind::MonsterCurseSelect => {
+            resolve_monster_curse_select(state, &pc, selection);
+        }
+        ChoiceKind::AddFromDrawToHand => {
+            resolve_add_from_draw_to_hand(state, &pc, selection);
+            // A Stratagem shuffle select: the relic `AfterShuffle`
+            // listeners it held back run now, before the draw resumes.
+            state.fire_deferred_after_shuffle_relics();
+            // Then the rest of whatever shuffled (Toasty Mittens).
+            apply_post_choice_effect(state, pc.post_effect);
+        }
+        ChoiceKind::ForegoneConclusionFromDraw => {
+            resolve_foregone_conclusion_from_draw(state, &pc, selection);
+        }
+        ChoiceKind::RetainAtTurnEnd => {
+            resolve_retain_at_turn_end(state, &pc, selection);
+        }
+        ChoiceKind::AutoPlaySkillFromHand => {
+            resolve_auto_play_skill_from_hand(state, &pc, selection);
+        }
+        ChoiceKind::CardSelect
+        | ChoiceKind::ExhaustPile
+        | ChoiceKind::OrbSlot
+        | ChoiceKind::EnemyTarget
+        | ChoiceKind::PaelsToothStash => return StepResult::InvalidTarget,
+    }
     // Bead `sts2-rs-wlp-retain-select`: resume the end-of-turn flush
     // suspended by a Well-Laid Plans retain select. The chosen cards have
     // just been stamped into `retain_this_turn` (the resolved choice); now
@@ -13095,7 +12607,10 @@ fn decisions_repeat_run(state: &mut CombatState, uid: CardUid, iters: u32) {
         crate::combat_loop::auto_play_specific_card_from_discard(state, uid, false);
         if let Some(resume) = state.pending_autoplay_resume.as_mut() {
             resume.continuation = Some(AutoPlayLoopCont {
-                resume_fn: decisions_repeat_resume,
+                resume_fn: continuation::AutoplayCallback::new(
+                    "continuation/decisions_repeat",
+                    decisions_repeat_resume,
+                ),
                 iters: iters - n - 1,
                 uids: smallvec::smallvec![uid],
                 force_exhaust: false,
@@ -13850,6 +13365,7 @@ fn card_factory_cell() -> &'static std::sync::RwLock<Option<CardFactoryFn>> {
 /// Register the card-factory hook. Called once at content-crate
 /// initialization. Overwrites any previously-registered factory.
 pub fn register_card_factory(f: CardFactoryFn) {
+    let _catalog_write = crate::causal::catalog_write();
     *card_factory_cell()
         .write()
         .expect("card factory registry poisoned") = Some(f);
@@ -13882,6 +13398,7 @@ fn card_factory_for_version_cell() -> &'static std::sync::RwLock<Option<CardFact
 /// Register the game-build-aware card factory (GH #793). Called by the
 /// content crate's registry installers next to [`register_card_factory`].
 pub fn register_card_factory_for_version(f: CardFactoryForVersionFn) {
+    let _catalog_write = crate::causal::catalog_write();
     *card_factory_for_version_cell()
         .write()
         .expect("versioned card factory registry poisoned") = Some(f);
@@ -13946,6 +13463,7 @@ fn card_rarity_rank_cell() -> &'static std::sync::RwLock<Option<CardRarityRankFn
 /// Register the card-rarity-rank hook. Called once at content-crate
 /// initialization. Overwrites any previously-registered fn.
 pub fn register_card_rarity_rank(f: CardRarityRankFn) {
+    let _catalog_write = crate::causal::catalog_write();
     *card_rarity_rank_cell()
         .write()
         .expect("card rarity-rank registry poisoned") = Some(f);
@@ -13993,6 +13511,7 @@ fn card_removable_cell() -> &'static std::sync::RwLock<Option<CardRemovableFn>> 
 /// Register the generic-removal-removability hook. Called once at content-crate
 /// initialization. Overwrites any previously-registered fn.
 pub fn register_card_removable(f: CardRemovableFn) {
+    let _catalog_write = crate::causal::catalog_write();
     *card_removable_cell()
         .write()
         .expect("card removable registry poisoned") = Some(f);
@@ -14006,1878 +13525,6 @@ pub fn lookup_card_removable() -> Option<CardRemovableFn> {
     *card_removable_cell()
         .read()
         .expect("card removable registry poisoned")
-}
-
-// ---------------------------------------------------------------------------
-// Bead sts2-rs-uiq (P8-1): terminal / legal-actions helpers used by the
-// MCTS rollout harness and the Python rollout bridge.
-// ---------------------------------------------------------------------------
-
-/// `true` when combat has resolved (win or loss).
-#[must_use]
-pub fn is_terminal(state: &CombatState) -> bool {
-    state.is_over
-}
-
-/// Sum of non-minion enemy `current_hp / max_hp` for the in-progress
-/// evaluation. Minions don't count — they're spawned as soak/distraction
-/// and ignoring them mirrors sts_lightspeed's `getNonMinionMonsterCurHpRatio`
-/// (`BattleScumSearcher2.cpp:388-405`). A creature counts as a minion when
-/// it carries the [`crate::PowerKind::Minion`] power.
-///
-/// Returns `(sum_current_hp, sum_max_hp, alive_count)` — the caller decides
-/// how to fold them. `alive_count` only includes non-minion enemies with
-/// `current_hp > 0`.
-///
-/// Bead `sts2-rs-infQb` (issue #29): when every non-minion enemy is
-/// dead but minions are still alive, fall back to the minion totals.
-/// STS2's victory predicate (`combat_loop.rs:2153`) requires ALL
-/// `enemy_uids` to have `hp ≤ 0` including minions, so the
-/// PersonalHive / PhrogParasite / Decimillipede-split families keep
-/// combat going after the named slot drops. The lightspeed mirror
-/// despawns minions on boss death; STS2 doesn't, so the straight
-/// mirror reported `enemy_hp_ratio = 0` (i.e. "decisive win") while
-/// the engine kept the fight live — driving MCTS to End-turn-stall
-/// to the round cap with Q ≈ +5.8.
-fn nonminion_enemy_hp_totals(state: &CombatState) -> (i32, i32, u32) {
-    let mut cur_total = 0i32;
-    let mut max_total = 0i32;
-    let mut alive = 0u32;
-    let mut minion_cur = 0i32;
-    let mut minion_max = 0i32;
-    let mut minion_alive = 0u32;
-    for uid in &state.enemy_uids {
-        let Some(c) = state.creatures.iter().find(|c| c.id == uid.0) else {
-            continue;
-        };
-        let is_minion = c.powers.iter().any(|puid| {
-            state
-                .powers
-                .iter()
-                .any(|p| p.id == puid.0 && p.kind == PowerKind::Minion)
-        });
-        // A beaten sentinel reads as a dead enemy of its spawn max HP.
-        let (cur, max) = c.scored_hp(state.ascension);
-        if is_minion {
-            minion_cur += cur.max(0);
-            minion_max += max.max(0);
-            if cur > 0 {
-                minion_alive += 1;
-            }
-            continue;
-        }
-        cur_total += cur.max(0);
-        max_total += max.max(0);
-        if cur > 0 {
-            alive += 1;
-        }
-    }
-    if alive == 0 && minion_alive > 0 {
-        return (minion_cur, minion_max, minion_alive);
-    }
-    (cur_total, max_total, alive)
-}
-
-/// Victory eval upper bound used to normalize [`evaluate_victory`] into
-/// `[0.5, 1.0]`. Picked so a clean kill at full HP with five potions
-/// in pocket maps near `1.0` while a 1-HP win with no potions still
-/// clears the `0.5` win-bucket threshold.
-///
-/// Formula shape matches sts_lightspeed (`BattleScumSearcher2.cpp:411`)
-/// `100 * (35 + curHp + potionCount * k - turn * 0.01)` for the raw
-/// score; we then map `[VICTORY_MIN, VICTORY_MAX]` → `[0.5, 1.0]`. The
-/// constants assume a player `max_hp` ceiling near 100 (Ironclad
-/// caps at ~95 with Stone Humidifier stacking; higher would clamp
-/// at the cap from the final `.clamp(0.5, 1.0)`).
-const VICTORY_RAW_MIN: f32 = 100.0 * 35.0; // ~ 1 HP, 0 potions, ~0 turns
-const VICTORY_RAW_MAX: f32 = 100.0 * (35.0 + 100.0 + 5.0 * VICTORY_POTION_HP_EQUIV); // 100 HP, 5 potions
-
-/// HP-equivalents a held potion is worth in the victory eval.
-/// Lightspeed shipped `4`; bumped to `8` (2026-07-12, GH #253 decision:
-/// skip the sweep, pick the mid value) because the PPO-combat gate-B
-/// post-mortem (PR #250) showed 4 underprices potion thrift relative to
-/// the run-level compounding of held potions — the search happily
-/// spends potions in safely-won fights.
-///
-/// The skipped sweep has since been run (GH #447,
-/// `logs/2026-08-19-potion-weight-447/`): λ ∈ {4, 8, 12, 16} on the A8
-/// mechanism panel left every potion metric flat — tie-vs-EndTurn drink
-/// share 34–37%, empty-belt boss entries 21–24/77, belt mean not even
-/// monotone in λ. The whole 4→16 lever is worth 0.043 in the victory
-/// band against a ±0.075 per-child noise floor at the run budget, so
-/// the price cannot reach the drink-vs-EndTurn plies at any plausible
-/// value. `8` therefore stays — now as the measured verdict that the
-/// knob is insensitive, not as an unswept guess.
-pub const VICTORY_POTION_HP_EQUIV: f32 = 8.0;
-
-/// In-progress eval scale. Refit empirically against the joint
-/// starter + realistic-floor-40+ corpus in bead `sts2-rs-tidt`
-/// (`crates/sts2-bench/examples/eval_rescale.rs --joint
-/// --realistic-floor-min 40`, 20 000 samples total):
-/// - starter regime: `p1 ≈ +19.8`, `p99 ≈ +52.7`
-/// - realistic floor-40+ regime: `p1 ≈ +3.0`, `p99 ≈ +7.2`
-/// - **joint** (equal-weight pool): `p1 ≈ +3.0`, `p50 ≈ +19.8`,
-///   `p99 ≈ +51.6`
-///
-/// Joint `p99 / 0.45 ≈ 114.56` is the new divisor. The 4.9× bump
-/// from the original `sts2-rs-zzpb` value of `23.3` reflects two
-/// structural shifts since that refit:
-/// 1. The leaf-eval added 7 new positive terms across Wave-1+2+3
-///    (`9lrx` strength_tanh, `mkn5` net_incoming_threat,
-///    `n1ak` enemy_vulnerable/weak, `0962` player_hp,
-///    `9nzs` low_hp_cliff, `95o9` energy/cards, plus
-///    `ns1s`/`5l4y`/`gzbh`/`ot78`). Raw magnitudes scale ~5× up.
-/// 2. The `sts2-rs-d58e959` Texel writeback bumped most weights
-///    (PLAYER_HP_WEIGHT 4.0 → 5.12, ENEMY_VULNERABLE_WEIGHT
-///    0.3 → 1.42, ENERGY_WASTED_WEIGHT -0.2 → +0.63, etc.).
-///
-/// With `IN_PROGRESS_DIVISOR = 114.56`, the 99th-percentile raw
-/// value lands at `0.45` — comfortably below the widened `±0.9`
-/// clamp and the `[0.5, 1.0]` victory range. The starter regime
-/// dominates the joint p99 because its raw-score spread is ~9×
-/// wider than the realistic-floor-40+ regime; this is acceptable
-/// (the value-net training step sees both regimes, and clamping
-/// starter positions too aggressively would re-introduce the
-/// Wave-3 saturation pathology that the bump fixes).
-///
-/// Pre-`tidt` historical values, for context:
-/// - `25.0` (pre-`zzpb`) clamped at `±0.49`, pinning everything
-///   into the `Tie` bucket.
-/// - `23.3` (`zzpb`) was empirical-refit against the post-Wave-1+2
-///   shape (raw `[-5, +14]`, `p99 ≈ +10.5`). Stale once the
-///   Wave-3 terms + Texel writeback landed.
-const IN_PROGRESS_DIVISOR: f32 = 114.56;
-
-/// Linear weights for columns 0–3 of [`EVAL_FEATURE_NAMES`] —
-/// `damage_dealt_raw`, `alive_raw`, `potions_raw`, `round_raw`.
-/// Bead `sts2-rs-dhvr`: parameterized so `scripts/texel_writeback.py`
-/// (vsqc.4) can rewrite them in lockstep with the
-/// [`EVAL_FEATURE_WEIGHTS`] array. Before this bead the four columns
-/// used inline literals in the formula body (`* 10.0`, `* 1.0`,
-/// `* 2.0`, `* 0.2`) that drifted out of sync with the Texel-tuned
-/// weights — the `eval_features_dot_weights_matches_evaluate_in_progress_raw`
-/// parity test failed with Δ ≈ 8.0 pre-fix, dominated by the
-/// round_raw mismatch (`1.195` table vs `0.2` formula).
-const DAMAGE_DEALT_WEIGHT: f32 = 11.042_911;
-const ALIVE_WEIGHT: f32 = -0.110_006_18;
-const POTIONS_WEIGHT: f32 = 2.0;
-const ROUND_WEIGHT: f32 = 1.195_362_8;
-
-/// Runtime override for the victory-eval potion price λ (issue #253): "a held
-/// potion is worth λ HP-equivalents at a win terminal". Drives the `potions·λ`
-/// term in [`evaluate_victory`] (the deployed `RichBoth` win terminal) and,
-/// proportionally via [`in_progress_potion_weight`], the depth-cap leaves
-/// (narrow [`evaluate_in_progress_raw`] and wide `evaluate_in_progress_wide`).
-///
-/// Set `STS2_RUNAI_POTION_WEIGHT=<f32>` to sweep λ (the #447 sweep ran
-/// {4, 8, 12, 16} and found every potion mechanism metric flat — see
-/// `logs/2026-08-19-potion-weight-447/FINDINGS.md`; the deployed default is
-/// [`VICTORY_POTION_HP_EQUIV`] = 8). Read once and cached —
-/// an env change after the first eval does not take effect.
-///
-/// Unset ⇒ [`VICTORY_POTION_HP_EQUIV`] ⇒ identical to the deployed victory
-/// eval, and (via the ratio in [`in_progress_potion_weight`]) preserves the
-/// tuned `POTIONS_WEIGHT = 2.0` in-progress term so the `EVAL_FEATURE_WEIGHTS`
-/// dot-product invariant holds untouched.
-///
-/// An invalid value **panics** rather than silently falling back to the
-/// default: a typo must not quietly poison an A/B arm (mirrors the
-/// `STS2_RUNAI_HONEST` / `STS2_RUNAI_LEAF` refuse-to-fall-back precedent).
-fn potion_weight() -> f32 {
-    static POTION_WEIGHT: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *POTION_WEIGHT.get_or_init(|| match std::env::var("STS2_RUNAI_POTION_WEIGHT") {
-        Err(_) => VICTORY_POTION_HP_EQUIV,
-        Ok(s) => {
-            let w: f32 = s.parse().unwrap_or_else(|_| {
-                panic!(
-                    "STS2_RUNAI_POTION_WEIGHT={s:?} is not a valid f32 — refusing to \
-                     silently fall back to {VICTORY_POTION_HP_EQUIV} and poison the A/B arm"
-                )
-            });
-            assert!(
-                w.is_finite() && w >= 0.0,
-                "STS2_RUNAI_POTION_WEIGHT={w} must be finite and non-negative"
-            );
-            w
-        }
-    })
-}
-
-/// In-progress (depth-cap leaf) potion price, tanh-scale — used by the narrow
-/// [`evaluate_in_progress_raw`] and the wide `evaluate_in_progress_wide`. The
-/// tuned base [`POTIONS_WEIGHT`] (`= 2.0`, from the `tidt` empirical refit,
-/// lives on the `tanh` scale — a different scale from the linear victory eval)
-/// is scaled by the sweep ratio `λ / VICTORY_POTION_HP_EQUIV` so it tracks the
-/// swept victory knob proportionally while the deployed default
-/// (`λ = VICTORY_POTION_HP_EQUIV`) leaves it at exactly `2.0` — keeping the
-/// `EVAL_FEATURE_WEIGHTS` dot-product invariant intact (issue #253).
-fn in_progress_potion_weight() -> f32 {
-    POTIONS_WEIGHT * (potion_weight() / VICTORY_POTION_HP_EQUIV)
-}
-
-/// Runtime override for the victory-eval HP price w (2026-07-18
-/// HP-repricing campaign): remaining player HP at a win terminal is worth
-/// `w` HP-equivalents per point. Drives the `hp·w` term in
-/// [`evaluate_victory`] and, proportionally via [`in_progress_hp_weight`]
-/// and the wide leaf's extra HP term, the depth-cap leaves.
-///
-/// Motivation: the arrival-state counterfactual probe showed entry-HP
-/// deficit at killer fights is the dominant causal loss axis, and the
-/// deficit is accumulated inside upstream fights the search *wins* —
-/// sloppily, because the default prices HP at ~1/6 of its measured
-/// run-level marginal value. `STS2_RUNAI_HP_WEIGHT=<f32>` sweeps w.
-///
-/// Unset ⇒ `1.0` ⇒ bit-identical to the deployed evals everywhere. An
-/// invalid value **panics** rather than silently falling back (mirrors
-/// [`potion_weight`] — a typo must not quietly poison an A/B arm). Read
-/// once and cached.
-/// GH #375: bind audited intent payloads in the wide leaf's enemy-intent
-/// one-hots instead of matching the "unspecified" sentinels.
-///
-/// `STS2_RUNAI_INTENT_ONEHOT_FIX=1` enables. **Unset ⇒ off ⇒ bit-identical
-/// to the deployed leaf**, because this is a feature-distribution change,
-/// not a pure bug fix in the eval's output: the four current-turn
-/// `intent_{buff,debuff,defend}` weights are all exactly `0.0` (Texel fitted
-/// them against columns that effectively never fire) while `intent_other`
-/// carries real weight. Enabling therefore moves defending enemies out of a
-/// weighted column into a zeroed one. Correct the encoding, re-tune the
-/// Texel table against it, then flip the default.
-///
-/// The training-corpus path (`corpus_gen`) is the one place where enabling
-/// is unambiguously right today — a re-tune must be fitted against the
-/// corrected encoding.
-#[must_use]
-pub fn intent_one_hot_fix() -> bool {
-    static FIX: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *FIX.get_or_init(|| {
-        std::env::var("STS2_RUNAI_INTENT_ONEHOT_FIX").is_ok_and(|s| s == "1" || s == "true")
-    })
-}
-
-pub(crate) fn hp_weight() -> f32 {
-    static HP_WEIGHT: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *HP_WEIGHT.get_or_init(|| match std::env::var("STS2_RUNAI_HP_WEIGHT") {
-        Err(_) => 1.0,
-        Ok(s) => {
-            let w: f32 = s.parse().unwrap_or_else(|_| {
-                panic!(
-                    "STS2_RUNAI_HP_WEIGHT={s:?} is not a valid f32 — refusing to \
-                     silently fall back to 1.0 and poison the A/B arm"
-                )
-            });
-            assert!(
-                w.is_finite() && w >= 0.0,
-                "STS2_RUNAI_HP_WEIGHT={w} must be finite and non-negative"
-            );
-            w
-        }
-    })
-}
-
-/// The per-HP value gradient of the DEFAULT (clamped, in-band) victory
-/// eval: `0.5 · 100 / (VICTORY_RAW_MAX − VICTORY_RAW_MIN) ≈ 0.00357`
-/// value-units per HP point.
-const VICTORY_HP_UNIT: f32 = 0.5 * 100.0 / (VICTORY_RAW_MAX - VICTORY_RAW_MIN);
-
-/// The HP-repricing surplus added OUTSIDE [`evaluate_victory`]'s clamped
-/// `[0.5, 1.0]` band at MCTS win terminals:
-/// `(w − 1) · curHp · VICTORY_HP_UNIT`, i.e. remaining HP is priced at
-/// exactly `w ×` the default in-band gradient. Zero when `w = 1` (unset)
-/// — byte-identical to the deployed terminals.
-///
-/// **Why outside the band:** the pilot-1 in-band version (hp·w with a
-/// w-scaled normalization ceiling) is dose-compressed — the win band has
-/// fixed width 0.5, so rescaling the ceiling caps the effective per-HP
-/// gradient at 1.4× no matter how large w gets (w=4 delivered only
-/// 1.27×). True repricing must let HP-rich wins escape the band:
-/// `w = 4`, 80 HP ⇒ surplus ≈ 0.86, win values reach ≈ 2.36 instead of
-/// 1.5. That deliberately lets the search trade win-probability for HP
-/// at up to `w ×` the deployed rate — the campaign's whole point — and
-/// widens the Q spread the UCT constant sees (noted in the spec; the
-/// A/B is the arbiter of whether the trade-off nets out).
-#[must_use]
-pub fn victory_hp_surplus(state: &CombatState) -> f32 {
-    (hp_weight() - 1.0) * state.player.current_hp.max(0) as f32 * VICTORY_HP_UNIT
-}
-
-/// HP-equivalent price of ONE run-deck card a thief walks off with
-/// (`SwipePower`, i.e. the ThievingHopper). Anchored to
-/// [`VICTORY_POTION_HP_EQUIV`] (a potion = 8 HP): a deck card the Hopper
-/// picked is worth appreciably more than a potion — its steal priorities
-/// (`ThievingHopper.cs:31-65`) take an Uncommon first, then
-/// Common/Rare/Event, and only fall back to Basic when nothing else is
-/// left, so the loss is a real card, not a spare Strike. Priced at 2×
-/// a potion. GH #604.
-pub const LOOT_CARD_HP_EQUIV: f32 = 2.0 * VICTORY_POTION_HP_EQUIV;
-
-/// HP-equivalent price of one gold. A potion runs ~60-80 gold in a shop
-/// and [`VICTORY_POTION_HP_EQUIV`] prices a potion at 8 HP, so one gold
-/// is ~0.1 HP. GH #604.
-pub const LOOT_GOLD_HP_EQUIV: f32 = 0.1;
-
-/// Expected Monster-room gold reward, used to price the escape-driven
-/// `GoldProportion` shrink without a `RunState` in hand. The midpoint of
-/// [`crate::runstate::ENCOUNTER_GOLD_LOW_MONSTER`] ..=
-/// [`crate::runstate::ENCOUNTER_GOLD_HIGH_MONSTER`] (10..=20). Elite and
-/// Boss rooms never scale their gold by `GoldProportion` at all (C#
-/// `RewardsSet.cs:167-182`), and no Elite/Boss monster has an
-/// `Intent::Escape`, so the Monster-room band is the only one that can
-/// pay out here. GH #604.
-pub const LOOT_ESCAPE_GOLD_BASE: f32 = 15.0;
-
-/// Gold this combat has taken off the player that is still UNRECOVERED —
-/// the `ThieveryPower` running totals (C# `DynamicVars.Gold`, kept on
-/// [`Power::counter`]) minus whatever killing a `HeistPower` carrier has
-/// already handed back ([`CombatState::heist_recovered_gold`]).
-///
-/// The two are a matched pair by construction: `SurprisePower.AfterDeath`
-/// moves each Thievery counter onto the spawned FatGremlin as a
-/// `HeistPower` of the same size, and `HeistPower.BeforeDeath` refunds
-/// exactly that amount. So the difference is the gold that is still
-/// riding on a living (or fled) gremlin. Never negative. GH #604.
-#[must_use]
-pub fn stolen_gold_outstanding(state: &CombatState) -> i32 {
-    let stolen: i32 = state
-        .powers
-        .iter()
-        .filter(|p| p.kind == PowerKind::Thievery)
-        .map(|p| p.counter.max(0))
-        .sum();
-    (stolen - state.heist_recovered_gold).max(0)
-}
-
-/// HP-equivalent value of the run-level loot this combat is currently on
-/// course to LOSE, as a non-negative magnitude. Three terms, all of them
-/// things the C# engine settles at `exit_combat` and none of them visible
-/// to the HP/potion/turn combat eval:
-///
-/// * **Stolen cards** — every un-reclaimed [`SwipeStolen`] entry, at
-///   [`LOOT_CARD_HP_EQUIV`] each. Killing the thief flips `reclaimed`
-///   (C# `SwipePower.BeforeDeath`) and the term drops to zero; letting it
-///   escape keeps the card gone for the rest of the run.
-/// * **Stolen gold** — [`stolen_gold_outstanding`] at
-///   [`LOOT_GOLD_HP_EQUIV`] per gold. Killing the `HeistPower` carrier
-///   refunds it (C# `HeistPower.BeforeDeath`); a flee keeps it.
-/// * **Escape-shrunk reward gold** — `escaped / total` of
-///   [`LOOT_ESCAPE_GOLD_BASE`], mirroring C# `CombatRoom.GoldProportion
-///   = 1 - EscapedCreatures.Count / MonstersWithSlots.Count`.
-///
-/// **Why this is not free-standing eval polish:** an `Intent::Escape`
-/// zeroes the fleeing creature's HP (`combat_loop.rs`, bead
-/// `sts2-rs-8f336`), so to every HP-shaped term in the combat eval — and
-/// to the win terminal itself, since a solo ThievingHopper fleeing ENDS
-/// the combat as a win — a flee is indistinguishable from a kill. Without
-/// this term the search is genuinely indifferent between killing the
-/// Hopper and watching it leave with a card, which is what GH #604
-/// observed.
-#[must_use]
-pub fn loot_at_risk_hp_equiv(state: &CombatState) -> f32 {
-    let cards_lost = state.swipe_stolen.iter().filter(|s| !s.reclaimed).count();
-    #[allow(clippy::cast_precision_loss)]
-    let cards = cards_lost as f32 * LOOT_CARD_HP_EQUIV;
-
-    #[allow(clippy::cast_precision_loss)]
-    let gold = stolen_gold_outstanding(state) as f32 * LOOT_GOLD_HP_EQUIV;
-
-    let total_monsters = state.enemy_uids.len();
-    #[allow(clippy::cast_precision_loss)]
-    let escape = if total_monsters == 0 {
-        0.0
-    } else {
-        (f32::from(u16::try_from(state.escaped_creatures).unwrap_or(u16::MAX))
-            / total_monsters as f32)
-            .clamp(0.0, 1.0)
-            * LOOT_ESCAPE_GOLD_BASE
-            * LOOT_GOLD_HP_EQUIV
-    };
-
-    cards + gold + escape
-}
-
-/// HP-equivalent of one point of max HP beyond the current-HP gain that
-/// [`evaluate_victory`] already counts: a higher ceiling lets later rest-site
-/// and percentage heals restore more. A rough half-HP per point. GH #839.
-pub const PERSISTENT_MAX_HP_HP_EQUIV: f32 = 0.5;
-
-/// HP-equivalent of one point of permanent card growth (a Genetic Algorithm
-/// block point or a Scythe damage point) per future play. Block overflows and
-/// damage only shortens fights, so a point is worth under one HP. GH #839.
-pub const PERSISTENT_GROWTH_HP_EQUIV: f32 = 0.5;
-
-/// Expected plays per future fight of a run-scaling card. Both scalers
-/// Exhaust, so it is at most one play per fight, less the fights it is not
-/// drawn in. GH #839.
-pub const PERSISTENT_SCALER_PLAYS_PER_FIGHT: f32 = 0.7;
-
-/// Rough combats per act (hallway fights, elites and the boss) for the
-/// remaining-run estimate in [`persistent_combats_left`]. GH #839.
-pub const PERSISTENT_COMBATS_PER_ACT: f32 = 9.0;
-
-/// Acts in a run, for [`persistent_combats_left`]. A10's second final boss
-/// is ignored: it is one fight. GH #839.
-const PERSISTENT_RUN_ACTS: u8 = 3;
-
-/// Run-level values a search measures persistent gains against: the search
-/// ROOT's max HP, theft-adjusted gold and run-scaling card stats. Siblings
-/// share the root, so pricing the change from it ranks actions exactly as a
-/// combat-start baseline would, and it needs no extra `CombatState` field
-/// (live-bridge and fixture states carry no combat-start snapshot). GH #839.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct PersistentBaseline {
-    pub max_hp: i32,
-    pub gold: i32,
-    pub scaled_stat_total: i32,
-}
-
-impl PersistentBaseline {
-    #[must_use]
-    pub fn of(state: &CombatState) -> Self {
-        Self {
-            max_hp: state.player.max_hp,
-            gold: gold_excluding_theft(state),
-            scaled_stat_total: run_scaled_stat_total(state),
-        }
-    }
-}
-
-/// `state.gold` with every coin a thief took added back. Theft lowers
-/// `state.gold` directly (`ThieveryPower`), and [`loot_at_risk_hp_equiv`]
-/// already charges the gold still outstanding, so the persistent-gain term
-/// must not see it a second time. Outstanding plus recovered is the full
-/// amount taken whether or not the thief's power outlives its death.
-fn gold_excluding_theft(state: &CombatState) -> i32 {
-    state.gold + stolen_gold_outstanding(state) + state.heist_recovered_gold.max(0)
-}
-
-/// Sum of the run-persistent stat over every run-scaling card in the combat
-/// arena ([`cards::run_persistent_scaled_stat`]). The arena keeps exhausted
-/// cards, so a played Genetic Algorithm still counts.
-fn run_scaled_stat_total(state: &CombatState) -> i32 {
-    state
-        .cards
-        .iter()
-        .filter_map(|c| cards::run_persistent_scaled_stat(c.card_id).map(|s| s.get(c)))
-        .sum()
-}
-
-/// Estimated combats left in the run after this one: the acts after this
-/// one, plus half of this act unless this is its boss. Zero at the final
-/// boss, so a gain there is worth nothing. GH #839.
-#[must_use]
-pub fn persistent_combats_left(state: &CombatState) -> f32 {
-    let act = state.act_index.clamp(1, PERSISTENT_RUN_ACTS);
-    let acts_after = f32::from(PERSISTENT_RUN_ACTS - act);
-    let this_act = if state.is_boss {
-        0.0
-    } else {
-        PERSISTENT_COMBATS_PER_ACT / 2.0
-    };
-    acts_after * PERSISTENT_COMBATS_PER_ACT + this_act
-}
-
-/// HP-equivalent value of the gains this position has made since the search
-/// root that outlast the combat. Signed: Debt's gold loss and Brightest
-/// Flame's max-HP loss count against. Three terms:
-///
-/// * **Max HP** (Feed): the change times [`PERSISTENT_MAX_HP_HP_EQUIV`].
-/// * **Gold** (Hand of Greed, Debt), theft excluded: the change times
-///   [`LOOT_GOLD_HP_EQUIV`].
-/// * **Card growth** (Genetic Algorithm, The Scythe; GH #838 carries it to
-///   the next fight): the change times [`PERSISTENT_GROWTH_HP_EQUIV`] times
-///   the expected future plays.
-///
-/// The first two shrink linearly with the run left; growth scales with the
-/// combats left directly. GH #839.
-#[must_use]
-pub fn persistent_gain_hp_equiv(state: &CombatState, baseline: &PersistentBaseline) -> f32 {
-    let combats_left = persistent_combats_left(state);
-    let run_left = combats_left / (f32::from(PERSISTENT_RUN_ACTS) * PERSISTENT_COMBATS_PER_ACT);
-    #[allow(clippy::cast_precision_loss)]
-    let max_hp = (state.player.max_hp - baseline.max_hp) as f32 * PERSISTENT_MAX_HP_HP_EQUIV;
-    #[allow(clippy::cast_precision_loss)]
-    let gold = (gold_excluding_theft(state) - baseline.gold) as f32 * LOOT_GOLD_HP_EQUIV;
-    #[allow(clippy::cast_precision_loss)]
-    let growth = (run_scaled_stat_total(state) - baseline.scaled_stat_total).max(0) as f32
-        * PERSISTENT_GROWTH_HP_EQUIV
-        * PERSISTENT_SCALER_PLAYS_PER_FIGHT
-        * combats_left;
-    (max_hp + gold) * run_left + growth
-}
-
-/// In-progress (depth-cap leaf) player-HP weight — the tuned base
-/// [`PLAYER_HP_WEIGHT`] scaled by the swept victory knob [`hp_weight`],
-/// mirroring [`in_progress_potion_weight`]'s ratio idiom. The deployed
-/// default (`w = 1`) leaves it at exactly `PLAYER_HP_WEIGHT`, keeping the
-/// `EVAL_FEATURE_WEIGHTS` dot-product invariant intact. Consistency-only:
-/// the 2026-07-18 hard-example campaign showed depth-200 rollouts make
-/// the win terminal the load-bearing objective, not the leaf.
-fn in_progress_hp_weight() -> f32 {
-    PLAYER_HP_WEIGHT * hp_weight()
-}
-
-/// Linear weight applied to `player.current_hp / max_hp` in
-/// [`evaluate_in_progress`]. From the 2026-05-17 MCTS leaf-eval plan
-/// §4.1.4 (bead `sts2-rs-0962`); Texel-tuning is a sibling bead.
-const PLAYER_HP_WEIGHT: f32 = 5.121_131;
-/// Linear weight applied to the net-incoming-threat term in
-/// [`evaluate_in_progress`]. Net incoming = sum over alive non-minion
-/// enemies of `intent.damage() * intent.hits()`; the term is
-/// `-((net_incoming - block).max(0) / max_hp) * weight`, i.e. only the
-/// unblocked portion counts and the worse-case is `-weight` (player
-/// at low HP facing full unblocked telegraphed damage). From the
-/// 2026-05-17 MCTS leaf-eval plan Wave-1 (bead `sts2-rs-mkn5`); Texel
-/// tuning is a sibling bead.
-const NET_INCOMING_THREAT_WEIGHT: f32 = 3.949_739_2;
-/// Per-stack weights on enemy Vulnerable / Weak in [`evaluate_in_progress`].
-/// Vulnerable on enemies is good for the player (their incoming damage
-/// gets amplified); the Weak coefficient is negative per the Wave-1
-/// bead spec (untuned at this pin — Texel will reconcile sign and
-/// magnitude against measured win-rate in a sibling bead). From the
-/// 2026-05-17 MCTS leaf-eval plan Wave-1 (bead `sts2-rs-n1ak`).
-const ENEMY_VULNERABLE_WEIGHT: f32 = 1.420_992_3;
-const ENEMY_WEAK_WEIGHT: f32 = -0.2;
-/// Per-stack penalty for enemy Artifact charges in [`evaluate_in_progress`].
-/// Artifact absorbs the next incoming debuff (one charge per stack), so
-/// the existing `vuln_stacks` / `weak_stacks` features over-credit
-/// effective debuff pressure against an Artifacted enemy. This term
-/// pulls the eval back toward "wasted debuff" when Artifact is up.
-/// bottled_ai audit B-4 (`docs/perf/2026-05-18-bottled-ai-feature-
-/// audit.md`). Wave-1 untuned; Texel will reconcile in a sibling
-/// tuning pass. Bead `sts2-rs-w022`.
-const ENEMY_ARTIFACT_WEIGHT: f32 = -0.5;
-/// Per-stack penalty for remaining enemy `Slippery` charges in
-/// [`evaluate_in_progress`]. SlipperyPower caps each incoming hit at
-/// 1 damage and consumes one stack per hit, so `Vantom HP 181 Slippery
-/// 9` and `Vantom HP 181 Slippery 0` are NOT equal positions — the
-/// second is strictly better (the next attack lands at full damage).
-/// `damage_dealt_raw = (1 - enemy_hp_ratio)` is blind to this (HP is
-/// unchanged while the wall holds), so without this term the search
-/// sees no progress from methodically chipping the counter down and
-/// Q-saturates near the loss floor (potion-spam / tie-break play).
-/// Negative-signed: more remaining stacks = worse; clearing them
-/// raises the eval monotonically, independent of hand composition —
-/// the clean complement to the `time_to_lethal` Slippery term (which
-/// is entangled with hand contents). Follow-up to bead `sts2-rs-ldd1c`
-/// (which shipped only the `time_to_lethal` half); Wave-1 untuned,
-/// Texel reconciles in a sibling pass.
-const ENEMY_SLIPPERY_WEIGHT: f32 = -0.5;
-/// Per-stack weights on **player** Vulnerable / Weak / Frail in
-/// [`evaluate_in_progress`]. Mirror of the enemy-side terms with
-/// negative signs: being Vulnerable yourself amplifies incoming
-/// damage; being Weak reduces outgoing; Frail halves block gain.
-/// bottled_ai audit B-7 (`docs/perf/2026-05-18-bottled-ai-feature-
-/// audit.md`) flagged the asymmetry — eval rewards debuffing enemies
-/// but is blind to being debuffed. Wave-1 untuned magnitudes; Texel
-/// will reconcile in a sibling tuning pass. Bead `sts2-rs-p0zk`.
-const PLAYER_VULNERABLE_WEIGHT: f32 = -1.0;
-const PLAYER_WEAK_WEIGHT: f32 = -0.5;
-const PLAYER_FRAIL_WEIGHT: f32 = -0.5;
-/// Weight applied to `block / max_hp` in [`evaluate_in_progress`] **when
-/// the player has [`PowerKind::Barricade`] up**. Default eval treats
-/// end-of-turn block as turn-local (the threat term only credits block
-/// up to the incoming-damage absorption); Barricade carries the full
-/// block stack into the next turn, so the surplus has positive
-/// expected value that the bare threat term cannot express. Half of
-/// `PLAYER_HP_WEIGHT` (untuned) since one block carried is roughly
-/// half an HP carried (block decays into HP only if next-turn intent
-/// lands and is absorbed). bottled_ai audit B-2; bead `sts2-rs-ymvk`.
-const BARRICADE_BLOCK_WEIGHT: f32 = 2.5;
-/// Weight applied to `tanh(player_strength / PLAYER_STRENGTH_SCALE)` in
-/// [`evaluate_in_progress`]. Bead `sts2-rs-9lrx` (Wave-1 leaf-eval).
-/// `tanh` saturates so DemonForm / runaway Strength stacks can't
-/// dominate the eval (term bounded in
-/// `(-PLAYER_STRENGTH_WEIGHT, +PLAYER_STRENGTH_WEIGHT)`); the `/5`
-/// scale keeps typical mid-combat Strength values (3–8) in the steep
-/// part of the curve. Texel tuning is a sibling bead.
-const PLAYER_STRENGTH_WEIGHT: f32 = 2.0;
-const PLAYER_STRENGTH_SCALE: f32 = 5.0;
-
-/// Low-HP cliff threshold + weight for [`evaluate_in_progress`]. Adds
-/// `max(0, LOW_HP_CLIFF_THRESHOLD - hp_ratio)^2 * LOW_HP_CLIFF_WEIGHT`
-/// — a quadratic ramp that fires only when `hp_ratio` drops below
-/// 20%. Steeper than chess-endgame analogues because STS deaths are
-/// one-shot: a 5%-HP position is much worse than 20% by more than
-/// the linear `PLAYER_HP_WEIGHT * hp_ratio` term can express. From
-/// the 2026-05-17 MCTS leaf-eval plan Wave-1 (bead `sts2-rs-9nzs`,
-/// §4.1.4); Texel will reconcile the threshold and magnitude.
-const LOW_HP_CLIFF_THRESHOLD: f32 = 0.2;
-const LOW_HP_CLIFF_WEIGHT: f32 = -20.544_304;
-/// Per-unit weights for the lightspeed-ported `energy_wasted` and
-/// `cards_drawn` terms in [`evaluate_in_progress`]. Bead `sts2-rs-95o9`
-/// (Wave-2 final piece of `docs/plans/2026-05-17-mcts-leaf-eval-and-search-improvements.md`
-/// §10): re-introduces the two `evaluateEndState` terms dropped
-/// during the original v2oh port because the counters didn't exist
-/// yet — `ob7h` landed `energy_wasted`, `o05r` landed `cards_drawn`,
-/// this bead wires them in. Magnitudes mirror sts_lightspeed's
-/// `BattleScumSearcher2.cpp:431-432` raw scoring (`-0.2` per wasted
-/// energy point, `+0.03` per card drawn).
-const ENERGY_WASTED_WEIGHT: f32 = 0.631_019_6;
-const CARDS_DRAWN_WEIGHT: f32 = 1.025_363_2;
-/// Weight applied to the count of `Action::PlayCard` entries returned
-/// by [`legal_actions`] at the current state. Higher mobility = more
-/// branches the search can explore from this leaf, and empirically
-/// correlates with positional flexibility (turn-1 hands with 5
-/// playable cards beat hands with 2 playable cards on the same
-/// encounter). Magnitude is small (0.05) because the count is
-/// unbounded — a 10-card hand at 3 energy can yield ~30+
-/// PlayCard actions (per-enemy targeting), and we don't want the
-/// term to overwhelm the HP-ratio / threat signals.
-///
-/// Bead `sts2-rs-ns1s`. Texel will reconcile the weight against the
-/// fitted yuyc-corpus optimum in a sibling tuning pass.
-const PLAYABLE_CARDS_WEIGHT: f32 = 1.111_439_3;
-/// Weight applied to the `time_pressure` leaf-eval term in
-/// [`evaluate_in_progress_raw`]. Bead `sts2-rs-ot78` —
-/// `time_pressure = -softplus(round - monster_pressure_threshold)`
-/// (smoothed by GitHub issue #12 from the original
-/// `-max(0, round - monster_pressure_threshold)` step),
-/// where the threshold is keyed on the alive enemy species via
-/// [`monster_pressure_threshold`] (default `99` ⇒ effectively no
-/// pressure; `5` for `MonsterKind::Vantom` so the search learns to
-/// finish Vantom before turn 5 escalation). Magnitude `0.6` keeps a
-/// turn-8 vs-Vantom hand (`-3 × 0.6 = -1.8` raw) in scale with the
-/// HP/threat band after `IN_PROGRESS_DIVISOR` normalization while
-/// still moving the policy needle enough to clear the +3pp aggregate
-/// gate in `docs/perf/2026-05-17-boss-vantom-ceiling.md`. Texel will
-/// reconcile in a sibling tuning pass.
-const TIME_PRESSURE_WEIGHT: f32 = 0.6;
-/// Weight applied to the differential time-to-lethal term in
-/// [`evaluate_in_progress_raw`]. Bead `sts2-rs-m0f2`.
-///
-/// Pair-companion to `TIME_PRESSURE_WEIGHT`: the bare time-pressure
-/// term is *non-differential* (every root-action's rollout reaches
-/// the same horizon, so it penalizes uniformly — see
-/// `docs/perf/2026-05-17-boss-vantom-ceiling.md` 'Post-ot78 rerun').
-/// This term creates root-action spread by reading hand contents:
-///
-/// ```text
-/// attack_potential = Σ_hand attack_card.base_damage * (1 + tanh(strength/5))
-/// // Slippery awareness (sts2-rs-ldd1c): cap one hit at 1 damage per
-/// // remaining enemy Slippery stack, up to attack_count.
-/// avg_hit = attack_potential / attack_count
-/// slippery_loss = min(slippery_total, attack_count) * max(0, avg_hit - 1)
-/// effective_potential = max(0, attack_potential - slippery_loss)
-/// time_to_lethal = total_alive_enemy_hp / max(1.0, effective_potential)
-/// time_to_lethal_score = -clamp(time_to_lethal, 0, TIME_TO_LETHAL_MAX) * WEIGHT
-/// ```
-///
-/// PlayCard actions that swap an Attack out of hand for a non-Attack
-/// (e.g. Defend) reduce `attack_potential`, raising `time_to_lethal`
-/// → larger negative penalty. PlayCard actions that apply Strength
-/// or Vulnerable raise `attack_potential` (Strength via the `tanh`
-/// multiplier) → smaller penalty. This produces an action-dependent
-/// gradient that the bare round-clock term cannot.
-///
-/// Negative-signed: longer time-to-lethal = worse. Magnitude `0.15`
-/// keeps the saturated contribution (`20.0 × 0.15 = 3.0` raw,
-/// `≈ 0.10` post-IN_PROGRESS_DIVISOR) on the same scale as the
-/// `damage_dealt_raw` and `threat_score` bands. Texel will reconcile.
-const TIME_TO_LETHAL_WEIGHT: f32 = 0.15;
-/// Clip on the raw `time_to_lethal` ratio before applying the weight.
-/// Prevents a low-attack hand against a high-HP boss (e.g. starter
-/// deck vs. Vantom 300 HP) from saturating the term and dwarfing the
-/// rest of the eval. 20.0 was chosen so a typical 5-Strike hand
-/// against Cultist HP=50 (potential ~30, T2L ~1.7) reads as a small
-/// signal, while a 0-attack hand against Vantom (potential ~0, T2L
-/// clamped to 20) reads as a near-saturated penalty.
-const TIME_TO_LETHAL_MAX: f32 = 20.0;
-
-/// Round threshold past which the leaf evaluator's `time_pressure`
-/// term goes negative, keyed by the alive monster species. Mirrors
-/// the per-encounter `EncounterDef::pressure_threshold` table in
-/// `sts2-content` — both surfaces are driven by the same
-/// Vantom-aggressive-after-turn-5 finding from
-/// `docs/perf/2026-05-17-boss-vantom-ceiling.md`.
-///
-/// Eval can only see `CombatState` (no encounter id), so the
-/// threshold is recomputed each call as the *minimum* across alive
-/// non-minion enemy species (tightest pressure dominates). Default
-/// `99` is effectively "no pressure". Bead `sts2-rs-ot78`.
-#[must_use]
-pub const fn monster_pressure_threshold(kind: MonsterKind) -> u16 {
-    match kind {
-        MonsterKind::Vantom => 5,
-        _ => 99,
-    }
-}
-
-/// Smoothed `time_pressure` signal — replacement for the original
-/// `-max(0, round - threshold)` step function (GitHub issue #12).
-///
-/// The step form returned exactly zero sub-threshold, so MCTS got no
-/// gradient that the deadline was approaching until `round` crossed
-/// the cliff. This version uses softplus
-/// (`softplus(x) = ln(1 + exp(x))`), which:
-///   * asymptotes to the original ramp `-(round - threshold)` for
-///     `round ≫ threshold` (post-cliff shape preserved, magnitude
-///     differs by less than `ln(2) ≈ 0.693` at the threshold itself),
-///   * decays smoothly toward zero for `round ≪ threshold`
-///     (e.g. at default threshold `99` the sub-threshold contribution
-///     is numerically zero for any realistic combat length),
-///   * produces a non-zero gradient *before* the cliff on tight
-///     thresholds (e.g. Vantom = 5), so a turn-3 leaf already sees
-///     a small penalty that grows monotonically into the cliff.
-///
-/// Numerically-stable evaluation: `softplus(x) = max(x, 0) + ln(1 + exp(-|x|))`
-/// to avoid `exp` overflow on large positive `x`.
-#[inline]
-fn time_pressure_signal(round: u16, threshold: u16) -> f32 {
-    let x = f32::from(round) - f32::from(threshold);
-    let softplus = x.max(0.0) + (-x.abs()).exp().ln_1p();
-    -softplus
-}
-
-/// Weight applied to the survival-horizon term in [`evaluate_in_progress_raw`].
-/// Bead `sts2-rs-5l4y` — captures "how many turns of unblocked incoming
-/// damage can the player absorb right now", computed as
-/// `(player.current_hp + player.block) / max(1.0, net_incoming_threat)`
-/// and clipped to [`SURVIVAL_HORIZON_MAX`]. The clip prevents a
-/// no-intent or low-intent enemy from saturating the term and dwarfing
-/// the HP/threat band; weight 0.1 keeps the saturated value
-/// (`5.0 × 0.1 = 0.5`) in scale with `LOW_HP_CLIFF_WEIGHT`'s magnitude
-/// after `IN_PROGRESS_DIVISOR` normalization. Texel will reconcile both
-/// magnitude and clip in a sibling tuning pass.
-const SURVIVAL_HORIZON_WEIGHT: f32 = 1.208_790_5;
-const SURVIVAL_HORIZON_MAX: f32 = 5.0;
-
-/// Weight applied to the count of curse / status cards currently in
-/// `state.player.hand`. The predicate mirrors
-/// `sts2_mcts::expert::play_ordering(card_id) >= 60` — the bucket that
-/// contains every cycle-only / cycle-and-cost card in the deck
-/// (Burn/Decay/Clumsy/Wound/Dazed/Void at priority 60, Regret/Shame/
-/// Doubt at 65, and Slimed/Writhe/Parasite/AscendersBane/CurseOfTheBell/
-/// Injury/Normality/Pain at 70). Implemented here via
-/// [`crate::cards::CardType`] (`Curse | Status`) to avoid an sts2-core →
-/// sts2-mcts crate dep — the two predicates are bijective on the
-/// classified card set, and any future curse/status card added to the
-/// content side picks up this term automatically without an expert.rs
-/// edit.
-///
-/// Negative-signed because each held curse/status occupies a hand slot
-/// that *could* have been a playable card. Magnitude (-0.3 per card)
-/// keeps the term in scale with the HP / threat band without dominating
-/// it. Bead `sts2-rs-gzbh`. Texel will reconcile the magnitude in a
-/// sibling tuning pass.
-const CURSE_IN_HAND_WEIGHT: f32 = -0.3;
-/// Per-card reward for permanent deck purification — Curse / Status
-/// cards in [`PlayerCombatState::exhaust`]. Mirrors
-/// [`CURSE_IN_HAND_WEIGHT`] for the exhaust pile so the eval
-/// differentiates "Wound currently clogging hand" (transient, already
-/// penalized via `CURSE_IN_HAND_WEIGHT`) from "Wound exhausted out of
-/// the deck rotation" (permanent benefit). bottled_ai audit B-8
-/// (`docs/perf/2026-05-18-bottled-ai-feature-audit.md` ranking #7);
-/// bead `sts2-rs-mbj0`. Magnitude 0.30 — same scale as the in-hand
-/// penalty so an Apotheosis play that exhausts a Wound nets to ~+0.30
-/// total (cancelling the hand penalty *and* awarding the permanent
-/// removal). Wave-1 untuned; Texel will reconcile.
-const EXHAUST_CURSE_REWARD_WEIGHT: f32 = 0.3;
-/// Per-tier weights on player-side Power-class buffs in
-/// [`evaluate_in_progress`]. Mirrors bottled_ai's `powers_we_love`
-/// / `_like` / `_like_less` / `_dislike` partition so the eval sees
-/// DemonForm / Barricade / Juggernaut plays — `strength_tanh` alone
-/// covers only the Strength axis. Wave-1 untuned; Texel will reconcile
-/// once `acbj` rebalances the corpus to include Power-play positions.
-/// Slot for `_dislike` is reserved (currently empty in curated table)
-/// so the column-order pin stays stable. bottled_ai audit B-6; bead
-/// `sts2-rs-kpk5`.
-const PLAYER_BUFF_LOVE_WEIGHT: f32 = 3.0;
-const PLAYER_BUFF_LIKE_WEIGHT: f32 = 1.5;
-const PLAYER_BUFF_MEH_WEIGHT: f32 = 0.5;
-const PLAYER_BUFF_DISLIKE_WEIGHT: f32 = -1.0;
-/// Penalty for `player.block` accumulated on turns where no alive
-/// non-minion enemy telegraphs an Attack/MultiAttack intent **and** the
-/// player holds no block-preserving Power (see
-/// [`player_has_block_preserving_power`]). Block resets at turn-end in
-/// that case, so the points have zero expected value — modeled by
-/// 12 strict `defend_no_attack_intent` blunders flagged 2026-05-21.
-///
-/// Base value is normalized by [`WASTED_BLOCK_NORM`] (= 50) so a
-/// 15-block whiff scores `-0.3 * 0.3 = -0.09` raw, in scale with the
-/// `curse_in_hand` / `barricade_block` band. Texel will reconcile in
-/// a sibling tuning pass (`feedback_texel_train_loss_doesnt_predict_winrate`
-/// — A/B via `mcts_ab_value_net` is required before any writeback).
-///
-/// Block-preserving Powers per the bead body:
-/// `{Barricade, Calipers, Juggernaut, Metallicize, Entrench, Plated,
-/// BodyBuilder}`. Only `Barricade` / `Juggernaut` / `Metallicize`
-/// exist as [`PowerKind`] variants at pin `01c094d`; the rest are
-/// content gaps (Calipers/Entrench/PlatedArmor under `bay` Wave-2/3;
-/// BodyBuilder under Necrobinder content). Once those land, extend
-/// the match arm in [`player_has_block_preserving_power`].
-///
-/// Bead `sts2-rs-adulv`.
-const WASTED_BLOCK_WEIGHT: f32 = -0.3;
-const WASTED_BLOCK_NORM: f32 = 50.0;
-/// Continuous victory eval in `[0.5, 1.0]`. Ported from sts_lightspeed
-/// `evaluateEndState` (`BattleScumSearcher2.cpp:411`), potion price
-/// raised to [`VICTORY_POTION_HP_EQUIV`] (= 8; lightspeed used 4):
-/// ```text
-/// raw = 100 * (35 + player.curHp + potion_count * 8 - turn * 0.01)
-/// out = clamp(0.5 + 0.5 * (raw - VICTORY_RAW_MIN) /
-///                       (VICTORY_RAW_MAX - VICTORY_RAW_MIN), 0.5, 1.0)
-/// ```
-/// HP repricing (`STS2_RUNAI_HP_WEIGHT`) does NOT touch this band — the
-/// surplus lives in [`victory_hp_surplus`], added by the MCTS win
-/// terminals on top of this value.
-///
-/// Higher remaining HP, more potions held, and earlier wins all push
-/// the score up. Energy waste / cards drawn (lightspeed's lesser terms)
-/// are not yet tracked on STS2 [`CombatState`] — they default to zero
-/// and can be folded in once the per-turn counters land.
-#[must_use]
-pub fn evaluate_victory(state: &CombatState) -> f32 {
-    let hp = state.player.current_hp.max(0) as f32;
-    let potions = state.player.potions.len() as f32;
-    let round = f32::from(state.round);
-    let raw = 100.0 * (35.0 + hp + potions * potion_weight() - round * 0.01);
-    let norm = 0.5 + 0.5 * (raw - VICTORY_RAW_MIN) / (VICTORY_RAW_MAX - VICTORY_RAW_MIN);
-    norm.clamp(0.5, 1.0)
-}
-
-/// [`evaluate_victory`] for a fight whose end HP and held potions only
-/// partly carry into the rest of the run (GH #771).
-///
-/// Each carry in `[0, 1]` blends the real quantity with its full value:
-/// `hp_eff = c_hp·hp + (1 − c_hp)·max_hp`, and potions likewise against a
-/// full belt of three. A carry of 1 is [`evaluate_victory`] exactly. A carry
-/// of 0 values every win as if it ended at full HP with a full belt, so the
-/// search maximises win probability alone and spends potions freely. That is
-/// right for the run's last boss. After an act-1 or act-2 boss, the next
-/// act's Ancient heals the missing HP (all of it, or 80% at A2+ WearyTraveler,
-/// `AncientEventModel.BeforeEventStarted`), so end HP carries 0 or 0.2.
-///
-/// Blending toward the top of the band, rather than dropping the terms,
-/// keeps every win inside the `[0.5, 1.0]` range the search is tuned for.
-#[must_use]
-pub fn evaluate_victory_carry(state: &CombatState, hp_carry: f32, potion_carry: f32) -> f32 {
-    let hp = state.player.current_hp.max(0) as f32;
-    let max_hp = state.player.max_hp.max(0) as f32;
-    let potions = state.player.potions.len() as f32;
-    let hp_eff = hp_carry * hp + (1.0 - hp_carry) * max_hp.max(hp);
-    let potions_eff = potion_carry * potions + (1.0 - potion_carry) * potions.max(3.0);
-    let round = f32::from(state.round);
-    let raw = 100.0 * (35.0 + hp_eff + potions_eff * potion_weight() - round * 0.01);
-    let norm = 0.5 + 0.5 * (raw - VICTORY_RAW_MIN) / (VICTORY_RAW_MAX - VICTORY_RAW_MIN);
-    norm.clamp(0.5, 1.0)
-}
-
-/// HP-equivalents → root-Q units at the victory band's exchange rate.
-///
-/// [`evaluate_victory`] maps `raw = 100·(35 + hp + potions·λ − …)` onto
-/// `[0.5, 1.0]`, so one HP-equivalent is worth
-/// `0.5·100 / (VICTORY_RAW_MAX − VICTORY_RAW_MIN)` ≈ `0.00357` Q. The
-/// root-level potion opportunity-cost charge (GH #447 follow-up) uses
-/// this so its tables can be written in interpretable HP units while the
-/// MCTS root pick subtracts plain Q.
-#[must_use]
-pub fn victory_hp_equiv_to_q(hp_equiv: f32) -> f32 {
-    hp_equiv * (0.5 * 100.0 / (VICTORY_RAW_MAX - VICTORY_RAW_MIN))
-}
-
-/// Continuous in-progress / depth-cap eval in `(-0.5, 0.5)`. Ported
-/// from sts_lightspeed `evaluateEndState`'s loss branch
-/// (`BattleScumSearcher2.cpp:421`):
-/// ```text
-/// raw = (1 - enemy_hp_ratio) * 10
-///     + alive_score (= -alive_nonminion_enemies)
-///     + potion_count * 2
-///     + turn * 0.2
-/// out = tanh(raw / IN_PROGRESS_DIVISOR)   // soft-saturated, bounded in (-1, 1)
-/// ```
-///
-/// Differences from lightspeed: `energyPenalty` (energy wasted) and
-/// `drawBonus` (cards drawn) are not yet tracked on STS2 `CombatState`
-/// (deferred to a follow-up bead). The `turn` term keeps its lightspeed
-/// sign — surviving longer in a losing fight is a mild positive
-/// signal, the opposite of the victory branch's stall penalty.
-///
-/// Soft-saturated via `tanh` so the Q-gradient survives at the
-/// extremes (a near-dead enemy and a fully-dead enemy must not both
-/// project to the same +0.9 plateau — GH issue #11). `tanh` is
-/// asymptotic to `±1.0` and never reaches it, so the `±1.0` reservation
-/// for confirmed terminal outcomes in [`terminal_value`] still holds.
-#[must_use]
-pub fn evaluate_in_progress(state: &CombatState) -> f32 {
-    (evaluate_in_progress_raw(state) / IN_PROGRESS_DIVISOR).tanh()
-}
-
-/// Canonical column order for [`eval_features`]. The Python Texel
-/// tuning harness (bead `sts2-rs-vsqc.3`) dot-products its trained
-/// weight vector against this exact layout, so any reorder MUST be
-/// rolled back through the harness header and the corpus generator
-/// (`sts2-rs-vsqc.1`) in lockstep. The mapping bead is
-/// `sts2-rs-uxyf` (vsqc.2).
-///
-/// Each entry is the *pre-weight* base value the evaluator multiplies
-/// by its named `const f32` constant in `evaluate_in_progress_raw`.
-/// Index `i` aligns 1:1 with [`EVAL_FEATURE_WEIGHTS`].
-pub const EVAL_FEATURE_NAMES: [&str; 29] = [
-    "damage_dealt_raw",      // (1 - enemy_hp_ratio)
-    "alive_raw",             // -alive_nonminion_count
-    "potions_raw",           // potions.len()
-    "round_raw",             // round
-    "hp_ratio",              // player.current_hp / max_hp
-    "threat_raw",            // -(unblocked / max_hp)
-    "vuln_stacks",           // sum enemy Vulnerable amounts
-    "weak_stacks",           // sum enemy Weak amounts
-    "strength_tanh",         // tanh(player_strength / SCALE)
-    "cliff_excess_sq",       // max(0, THRESHOLD - hp_ratio)^2
-    "energy_wasted_raw",     // state.energy_wasted (i32 → f32)
-    "cards_drawn_raw",       // state.cards_drawn (u16 → f32)
-    "playable_cards",        // bead sts2-rs-ns1s: count of Action::PlayCard in legal_actions
-    "survival_horizon",      // bead sts2-rs-5l4y: (hp+block)/max(1,net_incoming), clipped [0, 5]
-    "curse_in_hand",         // bead sts2-rs-gzbh: count of Curse|Status cards in state.player.hand
-    "time_pressure",         // bead sts2-rs-ot78 + GH #12: -softplus(round - threshold)
-    "time_to_lethal",        // bead sts2-rs-m0f2: -clamp(enemy_hp/attack_potential, 0, 20)
-    "player_vuln_stacks",    // bead sts2-rs-p0zk: sum player Vulnerable amounts
-    "player_weak_stacks",    // bead sts2-rs-p0zk: sum player Weak amounts
-    "player_frail_stacks",   // bead sts2-rs-p0zk: sum player Frail amounts
-    "barricade_block",       // bead sts2-rs-ymvk: block/max_hp when player has Barricade
-    "enemy_artifact_stacks", // bead sts2-rs-w022: sum enemy Artifact amounts (penalty for wasted debuff-targeting)
-    "exhaust_curse_count", // bead sts2-rs-mbj0: count of Curse|Status cards in state.player.exhaust (permanent deck purification)
-    "player_buff_love", // bead sts2-rs-kpk5: sum of player-side LOVE-tier buff amounts (DemonForm/Barricade/Juggernaut/Envenom/EchoForm)
-    "player_buff_like", // bead sts2-rs-kpk5: sum of player-side LIKE-tier buff amounts (Metallicize/Thorns/DarkEmbrace/NoxiousFumes/Afterimage/Corruption)
-    "player_buff_meh", // bead sts2-rs-kpk5: sum of player-side MEH-tier buff amounts (Blur/Vigor/Buffer/TemporaryStrength/FlameBarrier)
-    "player_buff_dislike", // bead sts2-rs-kpk5: sum of player-side DISLIKE-tier buff amounts (slot reserved; empty in Wave-1 curated table)
-    "wasted_block", // bead sts2-rs-adulv: player.block / 50 on no-incoming-attack turns when no block-preserving Power held (Barricade/Juggernaut/Metallicize)
-    "enemy_slippery_stacks", // ldd1c follow-up: sum remaining enemy Slippery amounts (negative weight; clearing the wall is progress damage_dealt_raw can't see)
-];
-
-/// Per-feature `const f32` weights that `evaluate_in_progress_raw`
-/// multiplies the [`EVAL_FEATURE_NAMES`] base values by. Exposed so
-/// the Texel harness (bead `sts2-rs-vsqc.3`) can sanity-check its
-/// numpy re-implementation of the score against this exact layout
-/// before any weight write-back (bead `sts2-rs-vsqc.4`).
-pub const EVAL_FEATURE_WEIGHTS: [f32; 29] = [
-    DAMAGE_DEALT_WEIGHT,   // damage_dealt_raw
-    ALIVE_WEIGHT,          // alive_raw
-    POTIONS_WEIGHT,        // potions_raw
-    ROUND_WEIGHT,          // round_raw
-    5.121_131,             // hp_ratio
-    3.949_739_2,           // threat_raw
-    1.420_992_3,           // vuln_stacks
-    -0.2,                  // weak_stacks
-    2.0,                   // strength_tanh
-    -20.544_304,           // cliff_excess_sq
-    0.631_019_6,           // energy_wasted_raw
-    1.025_363_2,           // cards_drawn_raw
-    1.111_439_3,           // playable_cards
-    1.208_790_5,           // survival_horizon
-    -0.3,                  // curse_in_hand
-    0.6,                   // time_pressure
-    0.15,                  // time_to_lethal (bead sts2-rs-m0f2)
-    -1.0,                  // player_vuln_stacks (bead sts2-rs-p0zk; Wave-1 untuned)
-    -0.5,                  // player_weak_stacks (bead sts2-rs-p0zk; Wave-1 untuned)
-    -0.5,                  // player_frail_stacks (bead sts2-rs-p0zk; Wave-1 untuned)
-    2.5,                   // barricade_block (bead sts2-rs-ymvk; Wave-1 untuned)
-    -0.5,                  // enemy_artifact_stacks (bead sts2-rs-w022; Wave-1 untuned)
-    0.3,  // exhaust_curse_count (bead sts2-rs-mbj0; mirrors -CURSE_IN_HAND_WEIGHT magnitude)
-    3.0,  // player_buff_love (bead sts2-rs-kpk5; Wave-1 untuned)
-    1.5,  // player_buff_like (bead sts2-rs-kpk5; Wave-1 untuned)
-    0.5,  // player_buff_meh (bead sts2-rs-kpk5; Wave-1 untuned)
-    -1.0, // player_buff_dislike (bead sts2-rs-kpk5; Wave-1 untuned)
-    WASTED_BLOCK_WEIGHT, // wasted_block (bead sts2-rs-adulv; Wave-1 untuned)
-    ENEMY_SLIPPERY_WEIGHT, // enemy_slippery_stacks (ldd1c follow-up; Wave-1 untuned)
-];
-
-/// Pre-weight base values for every term in [`evaluate_in_progress_raw`],
-/// in the canonical [`EVAL_FEATURE_NAMES`] column order. Texel-tuning
-/// surface (bead `sts2-rs-uxyf`/`vsqc.2`) — the Python harness fits
-/// per-feature weights `w` such that
-/// `sigmoid(K · features.dot(w)) ≈ eventual_outcome`.
-///
-/// `evaluate_in_progress_raw` is the same as
-/// `eval_features(state).iter().zip(EVAL_FEATURE_WEIGHTS).map(|(f, w)| f * w).sum()`
-/// up to f32 rounding; the harness asserts this within 1e-6 on a
-/// sanity grid before writing fitted weights back.
-///
-/// Bead `sts2-rs-4wie`: is the player currently `Intangible`? Used by
-/// both eval entry points to clamp telegraphed `net_incoming` to
-/// `total_hits` (1 dmg/hit) while the power is up. See B-1 in
-/// `docs/perf/2026-05-18-bottled-ai-feature-audit.md`.
-fn player_has_intangible(state: &CombatState) -> bool {
-    let Some(uid) = state.player.creature_uid else {
-        return false;
-    };
-    let Some(c) = state.creatures.iter().find(|c| c.id == uid.0) else {
-        return false;
-    };
-    c.powers.iter().any(|puid| {
-        state
-            .powers
-            .iter()
-            .any(|p| p.id == puid.0 && p.kind == PowerKind::Intangible && p.amount > 0)
-    })
-}
-
-/// Bead `sts2-rs-ymvk` (bottled_ai audit B-2): is the player currently
-/// holding `Barricade` (block carries between turns)? Used to credit
-/// end-of-turn block as positive eval rather than turn-local. See B-2
-/// in `docs/perf/2026-05-18-bottled-ai-feature-audit.md`.
-fn player_has_barricade(state: &CombatState) -> bool {
-    let Some(uid) = state.player.creature_uid else {
-        return false;
-    };
-    let Some(c) = state.creatures.iter().find(|c| c.id == uid.0) else {
-        return false;
-    };
-    c.powers.iter().any(|puid| {
-        state
-            .powers
-            .iter()
-            .any(|p| p.id == puid.0 && p.kind == PowerKind::Barricade && p.amount > 0)
-    })
-}
-
-/// Sum the per-instance `amount` for every player Power matching
-/// `kind`. Two stacks of Weak 1 + 2 report as `3`, matching the
-/// engine's effective-debuff arithmetic. Mirror of the eval_wide
-/// helper but reachable from this module for the leaf-eval surface.
-/// Bead `sts2-rs-p0zk`.
-fn player_debuff_amount(state: &CombatState, kind: PowerKind) -> i32 {
-    let Some(uid) = state.player.creature_uid else {
-        return 0;
-    };
-    let Some(c) = state.creatures.iter().find(|c| c.id == uid.0) else {
-        return 0;
-    };
-    c.powers
-        .iter()
-        .filter_map(|puid| state.powers.get_by_id(puid.0))
-        .filter(|p| p.kind == kind)
-        .map(|p| p.amount)
-        .sum()
-}
-
-/// Curated Power-class tier table for bead `sts2-rs-kpk5` (bottled_ai
-/// audit B-6). Buckets player-side buff Powers into 4 tiers mirroring
-/// bottled_ai's `powers_we_love` / `_like` / `_like_less` / `_dislike`.
-/// Debuffs are scored separately via `p0zk` debuff features and are
-/// intentionally excluded.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum BuffTier {
-    None,
-    Love,
-    Like,
-    Meh,
-    // Reserved per `sts2-rs-kpk5`: no player buff currently maps here, but the
-    // feature column + match arm exist so Texel can fit a non-zero weight once
-    // a Dislike-tier player buff lands.
-    #[allow(dead_code)]
-    Dislike,
-}
-
-const fn player_buff_tier(kind: PowerKind) -> BuffTier {
-    match kind {
-        PowerKind::DemonForm
-        | PowerKind::Barricade
-        | PowerKind::Juggernaut
-        | PowerKind::Envenom
-        | PowerKind::EchoForm => BuffTier::Love,
-        PowerKind::Metallicize
-        | PowerKind::Thorns
-        | PowerKind::DarkEmbrace
-        | PowerKind::NoxiousFumes
-        | PowerKind::Afterimage
-        | PowerKind::Corruption => BuffTier::Like,
-        PowerKind::Blur
-        | PowerKind::Vigor
-        | PowerKind::Buffer
-        | PowerKind::TemporaryStrength
-        | PowerKind::FlameBarrier => BuffTier::Meh,
-        _ => BuffTier::None,
-    }
-}
-
-/// Sum the per-instance `amount` for every player-Creature Power
-/// whose kind falls into each `BuffTier`. Returns `[love, like, meh,
-/// dislike]` summed amounts (not counts) so `DemonForm 3` reads as
-/// `+3` to the LOVE tier, matching the additive nature of stack
-/// counts on these Powers. Bead `sts2-rs-kpk5`.
-fn player_buff_tier_amounts(state: &CombatState) -> [i32; 4] {
-    let mut out = [0i32; 4];
-    let Some(uid) = state.player.creature_uid else {
-        return out;
-    };
-    let Some(c) = state.creatures.iter().find(|c| c.id == uid.0) else {
-        return out;
-    };
-    for puid in &c.powers {
-        let Some(p) = state.powers.get_by_id(puid.0) else {
-            continue;
-        };
-        match player_buff_tier(p.kind) {
-            BuffTier::Love => out[0] = out[0].saturating_add(p.amount),
-            BuffTier::Like => out[1] = out[1].saturating_add(p.amount),
-            BuffTier::Meh => out[2] = out[2].saturating_add(p.amount),
-            BuffTier::Dislike => out[3] = out[3].saturating_add(p.amount),
-            BuffTier::None => {}
-        }
-    }
-    out
-}
-
-/// Bead `sts2-rs-adulv`: does any alive non-minion enemy telegraph an
-/// Attack or MultiAttack intent? Drives the `wasted_block` leaf-eval
-/// feature — block applied on a no-attack-intent turn is pure waste
-/// unless a block-preserving Power carries it forward.
-fn any_enemy_attack_intent(state: &CombatState) -> bool {
-    for uid in &state.enemy_uids {
-        let Some(c) = state.creatures.iter().find(|c| c.id == uid.0) else {
-            continue;
-        };
-        if c.current_hp <= 0 {
-            continue;
-        }
-        let is_minion = c.powers.iter().any(|puid| {
-            state
-                .powers
-                .iter()
-                .any(|p| p.id == puid.0 && p.kind == PowerKind::Minion)
-        });
-        if is_minion {
-            continue;
-        }
-        if let Some(intent) = c.intent {
-            if intent.damage() > 0 && intent.hits() > 0 {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-/// Bead `sts2-rs-adulv`: does the player hold any Power that preserves
-/// block across the turn boundary? See `WASTED_BLOCK_WEIGHT` for the
-/// canonical bead-body list; only `Barricade` / `Juggernaut` /
-/// `Metallicize` exist as `PowerKind` variants at pin `01c094d`.
-fn player_has_block_preserving_power(state: &CombatState) -> bool {
-    let Some(uid) = state.player.creature_uid else {
-        return false;
-    };
-    let Some(c) = state.creatures.iter().find(|c| c.id == uid.0) else {
-        return false;
-    };
-    c.powers.iter().any(|puid| {
-        state.powers.iter().any(|p| {
-            p.id == puid.0
-                && p.amount > 0
-                && matches!(
-                    p.kind,
-                    PowerKind::Barricade | PowerKind::Juggernaut | PowerKind::Metallicize
-                )
-        })
-    })
-}
-
-#[must_use]
-pub fn eval_features(state: &CombatState) -> [f32; 29] {
-    let (enemy_cur, enemy_max, alive) = nonminion_enemy_hp_totals(state);
-    let enemy_hp_ratio = if enemy_max > 0 {
-        enemy_cur as f32 / enemy_max as f32
-    } else {
-        0.0
-    };
-    let max_hp = state.player.max_hp.max(1) as f32;
-    let hp_ratio = state.player.current_hp.max(0) as f32 / max_hp;
-
-    let mut net_incoming: i32 = 0;
-    let mut total_hits: i32 = 0;
-    let mut enemy_vuln_stacks: i32 = 0;
-    let mut enemy_weak_stacks: i32 = 0;
-    let mut enemy_artifact_stacks: i32 = 0;
-    let mut enemy_slippery_stacks: i32 = 0;
-    for uid in &state.enemy_uids {
-        let Some(c) = state.creatures.iter().find(|c| c.id == uid.0) else {
-            continue;
-        };
-        if c.current_hp <= 0 {
-            continue;
-        }
-        let mut is_minion = false;
-        for puid in &c.powers {
-            if let Some(p) = state.powers.get_by_id(puid.0) {
-                match p.kind {
-                    PowerKind::Minion => is_minion = true,
-                    PowerKind::Vulnerable => {
-                        enemy_vuln_stacks = enemy_vuln_stacks.saturating_add(p.amount);
-                    }
-                    PowerKind::Weak => {
-                        enemy_weak_stacks = enemy_weak_stacks.saturating_add(p.amount);
-                    }
-                    // bead sts2-rs-w022 (bottled_ai audit B-4): Artifact
-                    // absorbs incoming debuffs one charge per stack. The
-                    // term is negative-weighted so the eval discounts
-                    // positions where the existing vuln_stacks/weak_stacks
-                    // credit would be wasted against an Artifacted enemy.
-                    PowerKind::Artifact => {
-                        enemy_artifact_stacks = enemy_artifact_stacks.saturating_add(p.amount);
-                    }
-                    // ldd1c follow-up: remaining Slippery stacks each cap
-                    // an incoming hit at 1 dmg. Negative-weighted so the
-                    // eval rewards chipping the counter down — progress
-                    // `damage_dealt_raw` is blind to while the wall holds.
-                    PowerKind::Slippery => {
-                        enemy_slippery_stacks = enemy_slippery_stacks.saturating_add(p.amount);
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if !is_minion {
-            if let Some(intent) = c.intent {
-                // Bead `sts2-rs-2u5fq`: saturating_mul guards against
-                // pathological intent values (damage * hits > i32::MAX)
-                // wrapping to a negative number that would then
-                // saturating_add into a smaller net_incoming than
-                // truthful. Realistic STS2 intents stay well under
-                // the wrap threshold (damage ~5-60, hits 1-3), but
-                // fuzz-corrupted fixtures or future high-magnitude
-                // intent variants could trigger the silent wrap.
-                let dmg = intent.damage().saturating_mul(i32::from(intent.hits()));
-                net_incoming = net_incoming.saturating_add(dmg);
-                total_hits = total_hits.saturating_add(i32::from(intent.hits()));
-            }
-        }
-    }
-    // Bead `sts2-rs-4wie` (bottled_ai audit B-1): cap incoming damage
-    // at `total_hits` (1 dmg/hit) while player Intangible is up.
-    // bottled_ai's `incoming_damage` accessor models Intangible the
-    // same way (see `bottled_ai/rs/common/comparators/core/
-    // assessment.py::incoming_damage` and `docs/perf/2026-05-18-
-    // bottled-ai-feature-audit.md` §3 B-1). Without this cap,
-    // `threat_raw = -(unblocked / max_hp)` over-penalizes telegraphed
-    // damage by 5-30x while the player has bought a turn of
-    // Intangible — every leaf eval downstream of a `PlayCard:
-    // Apparition` / `PlayCard: Touch of Insanity` reads the same
-    // pessimism as if the player had no defense at all.
-    let net_incoming_after_intangible = if player_has_intangible(state) {
-        net_incoming.min(total_hits)
-    } else {
-        net_incoming
-    };
-    let unblocked = (net_incoming_after_intangible - state.player.block).max(0) as f32;
-
-    let mut player_strength: i32 = 0;
-    if let Some(uid) = state.player.creature_uid {
-        if let Some(c) = state.creatures.iter().find(|c| c.id == uid.0) {
-            for puid in &c.powers {
-                if let Some(p) = state.powers.get_by_id(puid.0) {
-                    if p.kind == PowerKind::Strength {
-                        player_strength = player_strength.saturating_add(p.amount);
-                    }
-                }
-            }
-        }
-    }
-    let strength_tanh = (player_strength as f32 / PLAYER_STRENGTH_SCALE).tanh();
-
-    let cliff_excess = (LOW_HP_CLIFF_THRESHOLD - hp_ratio).max(0.0);
-    let cliff_excess_sq = cliff_excess * cliff_excess;
-
-    // Bead `sts2-rs-ns1s`: mobility — count of `Action::PlayCard`
-    // entries from `legal_actions` at this state. Targeted cards
-    // contribute one entry per alive enemy, so a high-mobility hand
-    // (e.g. 4 cards × 3 alive enemies = 12) reads as 12 here; the
-    // 0.05 weight keeps the term in scale with the HP/threat band.
-    let playable_cards = legal_actions(state)
-        .iter()
-        .filter(|a| matches!(a, Action::PlayCard { .. }))
-        .count() as f32;
-    // Bead `sts2-rs-5l4y`: survival horizon — turns of unblocked
-    // incoming damage the player can absorb. Reuses the `net_incoming`
-    // / `unblocked` computation above for parity with
-    // `evaluate_in_progress_raw`.
-    let effective_hp = (state.player.current_hp.max(0) + state.player.block.max(0)) as f32;
-    let survival_horizon =
-        (effective_hp / (net_incoming.max(1) as f32)).clamp(0.0, SURVIVAL_HORIZON_MAX);
-    // Bead `sts2-rs-gzbh`: curses / status cards held in hand. Predicate
-    // is `card_type ∈ {Curse, Status}` against the arena lookup, which is
-    // bijective with `sts2_mcts::expert::play_ordering(card_id) >= 60`
-    // on the classified card set.
-    let curse_in_hand = state
-        .player
-        .hand
-        .iter()
-        .filter(|uid| {
-            state
-                .cards
-                .iter()
-                .find(|c| c.uid == **uid)
-                .is_some_and(|c| {
-                    matches!(
-                        c.card_type,
-                        crate::cards::CardType::Curse | crate::cards::CardType::Status
-                    )
-                })
-        })
-        .count() as f32;
-    // Bead `sts2-rs-ot78`: time-pressure term. Look up the tightest
-    // pressure threshold across alive non-minion enemies via
-    // [`monster_pressure_threshold`] and emit a negative ramp once
-    // `round` exceeds it. Default `99` ⇒ zero contribution on
-    // pressure-free encounters.
-    let pressure_threshold = state_pressure_threshold(state);
-    let time_pressure = time_pressure_signal(state.round, pressure_threshold);
-    // Bead `sts2-rs-m0f2`: differential time-to-lethal estimate.
-    // Negative-signed so longer T2L → lower eval. Hand-based, so
-    // PlayCard actions that change hand composition (and the
-    // strength/vulnerable contexts) produce action-dependent spread
-    // at the depth-10 leaf — the differential signal the bare
-    // time_pressure term lacks.
-    let time_to_lethal = -time_to_lethal_estimate(state);
-    // Bead `sts2-rs-p0zk` (bottled_ai audit B-7): player-side debuff
-    // stacks. Mirrors the enemy `vuln_stacks` / `weak_stacks` features
-    // onto the player creature, plus Frail (no enemy-side analogue
-    // since enemies don't block). Negative-signed weights live in
-    // `PLAYER_VULNERABLE_WEIGHT` / `PLAYER_WEAK_WEIGHT` /
-    // `PLAYER_FRAIL_WEIGHT`.
-    let player_vuln_stacks = player_debuff_amount(state, PowerKind::Vulnerable);
-    let player_weak_stacks = player_debuff_amount(state, PowerKind::Weak);
-    let player_frail_stacks = player_debuff_amount(state, PowerKind::Frail);
-    // Bead `sts2-rs-ymvk` (bottled_ai audit B-2): when player has
-    // Barricade, end-of-turn block carries over and is positive eval.
-    // Without Barricade the threat term already prices block against
-    // current-turn incoming damage; this term only fires when the
-    // surplus has next-turn value.
-    let barricade_block = if player_has_barricade(state) {
-        state.player.block.max(0) as f32 / max_hp
-    } else {
-        0.0
-    };
-    // Bead `sts2-rs-mbj0` (bottled_ai audit B-8): count Curse / Status
-    // cards in the player's exhaust pile. Mirrors `curse_in_hand` but
-    // for the permanently-removed-from-rotation half of the
-    // purification picture.
-    let exhaust_curse_count = state
-        .player
-        .exhaust
-        .iter()
-        .filter(|uid| {
-            state
-                .cards
-                .iter()
-                .find(|c| c.uid == **uid)
-                .is_some_and(|c| {
-                    matches!(
-                        c.card_type,
-                        crate::cards::CardType::Curse | crate::cards::CardType::Status
-                    )
-                })
-        })
-        .count() as f32;
-    // Bead `sts2-rs-kpk5` (bottled_ai audit B-6): tiered player-side
-    // buff counters. Mirrors `eval_features` for the
-    // `evaluate_in_progress_raw` side.
-    let buff_tier_amounts = player_buff_tier_amounts(state);
-    // Bead `sts2-rs-adulv`: wasted-block penalty. Block normalised by
-    // `WASTED_BLOCK_NORM` (= 50) and gated on no enemy attack intent
-    // **and** no block-preserving Power. Zero on either guard so the
-    // term doesn't leak into "defend prophylactically before a buff
-    // turn while Barricade is up" positions where carried block has
-    // real next-turn value (already credited via `barricade_block`).
-    let wasted_block =
-        if !any_enemy_attack_intent(state) && !player_has_block_preserving_power(state) {
-            state.player.block.max(0) as f32 / WASTED_BLOCK_NORM
-        } else {
-            0.0
-        };
-    [
-        1.0 - enemy_hp_ratio,
-        -(alive as f32),
-        state.player.potions.len() as f32,
-        f32::from(state.round),
-        hp_ratio,
-        -(unblocked / max_hp),
-        enemy_vuln_stacks as f32,
-        enemy_weak_stacks as f32,
-        strength_tanh,
-        cliff_excess_sq,
-        state.energy_wasted as f32,
-        f32::from(state.cards_drawn),
-        playable_cards,
-        survival_horizon,
-        curse_in_hand,
-        time_pressure,
-        time_to_lethal,
-        player_vuln_stacks as f32,
-        player_weak_stacks as f32,
-        player_frail_stacks as f32,
-        barricade_block,
-        enemy_artifact_stacks as f32,
-        exhaust_curse_count,
-        buff_tier_amounts[0] as f32,
-        buff_tier_amounts[1] as f32,
-        buff_tier_amounts[2] as f32,
-        buff_tier_amounts[3] as f32,
-        wasted_block,
-        enemy_slippery_stacks as f32,
-    ]
-}
-
-/// Differential time-to-lethal estimate consumed by the
-/// `time_to_lethal` leaf-eval term. Bead `sts2-rs-m0f2`,
-/// Slippery-awareness extension `sts2-rs-ldd1c`.
-///
-/// Returns `enemy_hp_total / max(1.0, effective_attack_potential)`,
-/// clipped to `[0, TIME_TO_LETHAL_MAX]`. `attack_potential` sums
-/// `base_damage` across hand Attack cards, scaled by
-/// `(1 + tanh(strength/5))` — the same saturating Strength
-/// multiplier the `strength_score` term uses. Vulnerable on any
-/// alive enemy amplifies the potential by a flat 1.5× factor (the
-/// term is a cheap heuristic, not a precise damage simulator).
-/// Hits-multiplier on multi-hit cards is approximated as 1 — the
-/// small undercount is acceptable for the gradient signal this
-/// term provides.
-///
-/// Slippery awareness (`sts2-rs-ldd1c`): each remaining
-/// `PowerKind::Slippery` stack on an alive non-minion enemy caps
-/// one incoming hit at 1 damage (per `SlipperyPower.cs`). We sum
-/// `slippery_total` across all such enemies and subtract
-/// `min(slippery_total, attack_count) * max(0, avg_hit - 1)` from
-/// `attack_potential`, where `avg_hit = attack_potential /
-/// attack_count`. This makes the eval prefer states that have
-/// chipped the Slippery counter down even when raw HP is unchanged
-/// (Vantom's 9-stack opener is the motivating case).
-///
-/// Returns 0.0 when no enemies are alive (no time pressure).
-fn time_to_lethal_estimate(state: &CombatState) -> f32 {
-    let mut enemy_hp_total: i32 = 0;
-    let mut any_vulnerable = false;
-    let mut slippery_total: i32 = 0;
-    for uid in &state.enemy_uids {
-        let Some(c) = state.creatures.iter().find(|c| c.id == uid.0) else {
-            continue;
-        };
-        if c.current_hp <= 0 {
-            continue;
-        }
-        let mut is_minion = false;
-        let mut creature_slippery: i32 = 0;
-        for puid in &c.powers {
-            if let Some(p) = state.powers.get_by_id(puid.0) {
-                match p.kind {
-                    PowerKind::Minion => is_minion = true,
-                    PowerKind::Vulnerable => any_vulnerable = true,
-                    PowerKind::Slippery => {
-                        creature_slippery = creature_slippery.saturating_add(p.amount.max(0));
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if !is_minion {
-            enemy_hp_total = enemy_hp_total.saturating_add(c.current_hp);
-            slippery_total = slippery_total.saturating_add(creature_slippery);
-        }
-    }
-    if enemy_hp_total <= 0 {
-        return 0.0;
-    }
-    let mut player_strength: i32 = 0;
-    if let Some(uid) = state.player.creature_uid {
-        if let Some(c) = state.creatures.iter().find(|c| c.id == uid.0) {
-            for puid in &c.powers {
-                if let Some(p) = state.powers.get_by_id(puid.0) {
-                    if p.kind == PowerKind::Strength {
-                        player_strength = player_strength.saturating_add(p.amount);
-                    }
-                }
-            }
-        }
-    }
-    let strength_mult = 1.0 + (player_strength as f32 / PLAYER_STRENGTH_SCALE).tanh();
-    let vuln_mult = if any_vulnerable { 1.5_f32 } else { 1.0 };
-    let mut attack_potential: f32 = 0.0;
-    let mut attack_count: i32 = 0;
-    for uid in &state.player.hand {
-        let Some(card) = state.cards.iter().find(|c| c.uid == *uid) else {
-            continue;
-        };
-        if card.card_type != crate::cards::CardType::Attack {
-            continue;
-        }
-        if card.base_damage <= 0 {
-            continue;
-        }
-        attack_potential += card.base_damage as f32 * strength_mult * vuln_mult;
-        attack_count = attack_count.saturating_add(1);
-    }
-    if slippery_total > 0 && attack_count > 0 {
-        let avg_hit = attack_potential / attack_count as f32;
-        let effective_slippery = slippery_total.min(attack_count) as f32;
-        let slippery_loss = effective_slippery * (avg_hit - 1.0).max(0.0);
-        attack_potential = (attack_potential - slippery_loss).max(0.0);
-    }
-    let t2l = (enemy_hp_total as f32) / attack_potential.max(1.0);
-    t2l.clamp(0.0, TIME_TO_LETHAL_MAX)
-}
-
-/// Tightest [`monster_pressure_threshold`] across alive non-minion
-/// enemies on `state`. Default `99` when no enemy carries a custom
-/// threshold (or all enemies are dead / minions). Bead `sts2-rs-ot78`.
-fn state_pressure_threshold(state: &CombatState) -> u16 {
-    let mut threshold: u16 = 99;
-    for uid in &state.enemy_uids {
-        let Some(c) = state.creatures.iter().find(|c| c.id == uid.0) else {
-            continue;
-        };
-        if c.current_hp <= 0 {
-            continue;
-        }
-        let is_minion = c.powers.iter().any(|puid| {
-            state
-                .powers
-                .iter()
-                .any(|p| p.id == puid.0 && p.kind == PowerKind::Minion)
-        });
-        if is_minion {
-            continue;
-        }
-        if let Some(species) = c.species {
-            let t = monster_pressure_threshold(species);
-            if t < threshold {
-                threshold = t;
-            }
-        }
-    }
-    threshold
-}
-
-/// Raw, undivided, unclamped pre-normalization score consumed by
-/// [`evaluate_in_progress`]. Exposed for bead `sts2-rs-zzpb` empirical
-/// rescaling (`crates/sts2-bench/examples/eval_rescale.rs`) — the
-/// example samples this across a synthetic mid-combat corpus and
-/// reports `p1` / `p99` so `IN_PROGRESS_DIVISOR` can be refit against
-/// the post-Wave-1/Wave-2 leaf-eval shape.
-#[must_use]
-pub fn evaluate_in_progress_raw(state: &CombatState) -> f32 {
-    let (enemy_cur, enemy_max, alive) = nonminion_enemy_hp_totals(state);
-    let enemy_hp_ratio = if enemy_max > 0 {
-        enemy_cur as f32 / enemy_max as f32
-    } else {
-        0.0
-    };
-    let damage_dealt = (1.0 - enemy_hp_ratio) * DAMAGE_DEALT_WEIGHT;
-    // eval_features[1] = -(alive as f32); dot = -(alive) * ALIVE_WEIGHT.
-    let alive_score = -(alive as f32) * ALIVE_WEIGHT;
-    let potions = state.player.potions.len() as f32;
-    let round = f32::from(state.round);
-    // bead sts2-rs-0962: player_hp_ratio term closes the "5 HP and 80 HP
-    // look the same" leaf-eval compression. Weight 4.0 from plan §4.1.4
-    // (`docs/plans/2026-05-17-mcts-leaf-eval-and-search-improvements.md`);
-    // Texel tuning is a separate sibling bead.
-    let max_hp = state.player.max_hp.max(1) as f32;
-    let hp_ratio = state.player.current_hp.max(0) as f32 / max_hp;
-    let player_hp_score = hp_ratio * in_progress_hp_weight();
-    // bead sts2-rs-mkn5 (Wave-1 leaf-eval): penalize unblocked
-    // telegraphed damage. `net_incoming` sums `intent.damage() *
-    // intent.hits()` across alive non-minion enemies (matches the
-    // `nonminion_enemy_hp_totals` predicate above so the same set of
-    // enemies that contribute to `enemy_hp_ratio` also contributes to
-    // threat). Subtracting `player.block` clamps at zero so block can
-    // fully absorb the telegraph but never grants positive eval.
-    let mut net_incoming: i32 = 0;
-    let mut total_hits: i32 = 0;
-    for uid in &state.enemy_uids {
-        let Some(c) = state.creatures.iter().find(|c| c.id == uid.0) else {
-            continue;
-        };
-        if c.current_hp <= 0 {
-            continue;
-        }
-        let is_minion = c.powers.iter().any(|puid| {
-            state
-                .powers
-                .iter()
-                .any(|p| p.id == puid.0 && p.kind == PowerKind::Minion)
-        });
-        if is_minion {
-            continue;
-        }
-        if let Some(intent) = c.intent {
-            // Bead `sts2-rs-2u5fq`: saturating_mul mirrors the same
-            // hardening applied in the `eval_features` walk above
-            // (see that block's comment for rationale).
-            let dmg = intent.damage().saturating_mul(i32::from(intent.hits()));
-            net_incoming = net_incoming.saturating_add(dmg);
-            total_hits = total_hits.saturating_add(i32::from(intent.hits()));
-        }
-    }
-    // Bead `sts2-rs-4wie` (bottled_ai audit B-1): see the
-    // `eval_features` mirror above for the rationale. Both functions
-    // share the same `unblocked` semantics by construction (verified
-    // by `eval_features_dot_weights_matches_evaluate_in_progress_raw`)
-    // so the cap must land in lockstep.
-    let net_incoming_after_intangible = if player_has_intangible(state) {
-        net_incoming.min(total_hits)
-    } else {
-        net_incoming
-    };
-    let unblocked = (net_incoming_after_intangible - state.player.block).max(0) as f32;
-    let threat_score = -(unblocked / max_hp) * NET_INCOMING_THREAT_WEIGHT;
-    // bead sts2-rs-n1ak (Wave-1 leaf-eval): enemy debuff stacks. Sums
-    // Vulnerable and Weak amounts across alive enemies (minions
-    // included — Vulnerable on a minion still alters its damage-taken
-    // arithmetic). Weights are Wave-1 untuned; Texel will reconcile.
-    let mut enemy_vuln_stacks: i32 = 0;
-    let mut enemy_weak_stacks: i32 = 0;
-    let mut enemy_artifact_stacks: i32 = 0;
-    let mut enemy_slippery_stacks: i32 = 0;
-    for uid in &state.enemy_uids {
-        let Some(c) = state.creatures.iter().find(|c| c.id == uid.0) else {
-            continue;
-        };
-        if c.current_hp <= 0 {
-            continue;
-        }
-        for puid in &c.powers {
-            if let Some(p) = state.powers.get_by_id(puid.0) {
-                match p.kind {
-                    PowerKind::Vulnerable => {
-                        enemy_vuln_stacks = enemy_vuln_stacks.saturating_add(p.amount);
-                    }
-                    PowerKind::Weak => {
-                        enemy_weak_stacks = enemy_weak_stacks.saturating_add(p.amount);
-                    }
-                    // bead sts2-rs-w022 (bottled_ai audit B-4): mirror
-                    // the Artifact accumulator from `eval_features` so
-                    // the raw evaluator and the column-dot match.
-                    PowerKind::Artifact => {
-                        enemy_artifact_stacks = enemy_artifact_stacks.saturating_add(p.amount);
-                    }
-                    // ldd1c follow-up: mirror the Slippery accumulator
-                    // from `eval_features` so raw == column-dot.
-                    PowerKind::Slippery => {
-                        enemy_slippery_stacks = enemy_slippery_stacks.saturating_add(p.amount);
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-    let vuln_score = enemy_vuln_stacks as f32 * ENEMY_VULNERABLE_WEIGHT;
-    let weak_score = enemy_weak_stacks as f32 * ENEMY_WEAK_WEIGHT;
-    let enemy_artifact_score = enemy_artifact_stacks as f32 * ENEMY_ARTIFACT_WEIGHT;
-    let enemy_slippery_score = enemy_slippery_stacks as f32 * ENEMY_SLIPPERY_WEIGHT;
-    // bead sts2-rs-9nzs (Wave-1 leaf-eval): low-HP cliff nonlinearity.
-    // Quadratic ramp fires only below the threshold so high-HP states
-    // are unaffected; magnitude steep because STS deaths are one-shot.
-    let cliff_excess = (LOW_HP_CLIFF_THRESHOLD - hp_ratio).max(0.0);
-    let cliff_score = cliff_excess * cliff_excess * LOW_HP_CLIFF_WEIGHT;
-    // bead sts2-rs-9lrx (Wave-1 leaf-eval): player Strength buff,
-    // tanh-saturated. Sum every Power on the player's mirror Creature
-    // whose kind == Strength. `tanh(x/5)` hits ~0.76 at Strength=5,
-    // ~0.96 at Strength=10, ~0.999 at Strength=20 — bounded so
-    // DemonForm runaway can't dominate the eval the way a linear term
-    // would.
-    let mut player_strength: i32 = 0;
-    if let Some(uid) = state.player.creature_uid {
-        if let Some(c) = state.creatures.iter().find(|c| c.id == uid.0) {
-            for puid in &c.powers {
-                if let Some(p) = state.powers.get_by_id(puid.0) {
-                    if p.kind == PowerKind::Strength {
-                        player_strength = player_strength.saturating_add(p.amount);
-                    }
-                }
-            }
-        }
-    }
-    let strength_score =
-        (player_strength as f32 / PLAYER_STRENGTH_SCALE).tanh() * PLAYER_STRENGTH_WEIGHT;
-    // bead sts2-rs-95o9 (Wave-2 final piece): lightspeed-ported
-    // energy-wasted / cards-drawn terms. Both counters are populated
-    // by sister beads (`ob7h` resets + increments `energy_wasted` at
-    // end-of-turn; `o05r` increments `cards_drawn` in
-    // `draw_into_hand`); this is the consuming surface.
-    let energy_wasted_score = state.energy_wasted as f32 * ENERGY_WASTED_WEIGHT;
-    let cards_drawn_score = f32::from(state.cards_drawn) * CARDS_DRAWN_WEIGHT;
-    // bead sts2-rs-ns1s: mobility term. Count of `Action::PlayCard`
-    // entries from `legal_actions` — higher mobility correlates with
-    // positional flexibility (turn-1 hands with 5 playable cards
-    // outperform 2-playable hands on the same encounter). The 0.05
-    // weight keeps the term in scale with HP/threat (a 10-action
-    // root contributes only +0.5 to the raw score; ~+0.02 after
-    // IN_PROGRESS_DIVISOR).
-    let playable_cards = legal_actions(state)
-        .iter()
-        .filter(|a| matches!(a, Action::PlayCard { .. }))
-        .count() as f32;
-    let playable_cards_score = playable_cards * PLAYABLE_CARDS_WEIGHT;
-    // bead sts2-rs-5l4y: survival horizon. Effective HP divided by
-    // net_incoming gives "turns of unblocked incoming the player can
-    // absorb right now"; clipped to [0, SURVIVAL_HORIZON_MAX=5] so a
-    // no-intent / low-intent enemy doesn't saturate the term and
-    // overwhelm the HP/threat band. `net_incoming.max(1)` keeps the
-    // ratio finite when no enemy is telegraphing damage.
-    let effective_hp = (state.player.current_hp.max(0) + state.player.block.max(0)) as f32;
-    let survival_horizon =
-        (effective_hp / (net_incoming.max(1) as f32)).clamp(0.0, SURVIVAL_HORIZON_MAX);
-    let survival_horizon_score = survival_horizon * SURVIVAL_HORIZON_WEIGHT;
-    // Bead `sts2-rs-gzbh`: penalty for curses / status cards currently
-    // in the player's hand. Walks `state.player.hand`, looks up each
-    // CardUid in the arena, and counts entries whose `card_type` is
-    // `Curse` or `Status` (bijective with `expert::play_ordering >= 60`
-    // — see `CURSE_IN_HAND_WEIGHT` doc).
-    let curse_in_hand = state
-        .player
-        .hand
-        .iter()
-        .filter(|uid| {
-            state
-                .cards
-                .iter()
-                .find(|c| c.uid == **uid)
-                .is_some_and(|c| {
-                    matches!(
-                        c.card_type,
-                        crate::cards::CardType::Curse | crate::cards::CardType::Status
-                    )
-                })
-        })
-        .count() as f32;
-    let curse_in_hand_score = curse_in_hand * CURSE_IN_HAND_WEIGHT;
-    // bead sts2-rs-ot78 + GitHub issue #12: smoothed (softplus) time-
-    // pressure penalty keyed on a per-encounter round threshold. Default
-    // 99 = effectively zero contribution at realistic combat lengths;
-    // Vantom sets 5 so a 7-round Vantom fight scores about
-    // `-softplus(2) * TIME_PRESSURE_WEIGHT ≈ -2.13 * 0.6` here, and
-    // sub-threshold rounds get a small non-zero gradient toward the
-    // cliff (which the original step-function form did not provide).
-    let pressure_threshold = state_pressure_threshold(state);
-    let time_pressure = time_pressure_signal(state.round, pressure_threshold);
-    let time_pressure_score = time_pressure * TIME_PRESSURE_WEIGHT;
-    // bead sts2-rs-m0f2: differential time-to-lethal estimate.
-    // Hand-content driven: PlayCard actions that drop attack cards
-    // from hand (or add Strength/Vulnerable) shift T2L, producing
-    // root-action Q-gap spread that the bare time_pressure term
-    // cannot. Negative-signed: longer T2L is worse for the player.
-    let time_to_lethal_score = -time_to_lethal_estimate(state) * TIME_TO_LETHAL_WEIGHT;
-    // bead sts2-rs-p0zk (bottled_ai audit B-7): player-side debuff
-    // stacks. Mirror of `vuln_score`/`weak_score` onto the player
-    // creature, plus Frail (block-side). Weights live in
-    // `PLAYER_VULNERABLE_WEIGHT` / `PLAYER_WEAK_WEIGHT` /
-    // `PLAYER_FRAIL_WEIGHT` — all negative-signed so being debuffed
-    // lowers the eval.
-    let player_vuln_stacks = player_debuff_amount(state, PowerKind::Vulnerable);
-    let player_weak_stacks = player_debuff_amount(state, PowerKind::Weak);
-    let player_frail_stacks = player_debuff_amount(state, PowerKind::Frail);
-    let player_vuln_score = player_vuln_stacks as f32 * PLAYER_VULNERABLE_WEIGHT;
-    let player_weak_score = player_weak_stacks as f32 * PLAYER_WEAK_WEIGHT;
-    let player_frail_score = player_frail_stacks as f32 * PLAYER_FRAIL_WEIGHT;
-    // bead sts2-rs-ymvk (bottled_ai audit B-2): Barricade carries
-    // block between turns, so end-of-turn block has next-turn value
-    // not captured by the threat term. Mirror of `eval_features`.
-    let barricade_block_score = if player_has_barricade(state) {
-        (state.player.block.max(0) as f32 / max_hp) * BARRICADE_BLOCK_WEIGHT
-    } else {
-        0.0
-    };
-    // bead sts2-rs-mbj0 (bottled_ai audit B-8): permanent deck-
-    // purification reward. Counts Curse / Status cards in the
-    // player's exhaust pile — the mirror of `curse_in_hand` for the
-    // permanently-removed-from-rotation half of the picture. Plays
-    // that exhaust a curse net to ~+0.30 (cancelling the hand
-    // penalty *and* awarding the permanent removal).
-    let exhaust_curse_count = state
-        .player
-        .exhaust
-        .iter()
-        .filter(|uid| {
-            state
-                .cards
-                .iter()
-                .find(|c| c.uid == **uid)
-                .is_some_and(|c| {
-                    matches!(
-                        c.card_type,
-                        crate::cards::CardType::Curse | crate::cards::CardType::Status
-                    )
-                })
-        })
-        .count() as f32;
-    let exhaust_curse_score = exhaust_curse_count * EXHAUST_CURSE_REWARD_WEIGHT;
-    // bead sts2-rs-kpk5 (bottled_ai audit B-6): tiered player-side buff
-    // counters. Mirror of `eval_features` so the dot-product invariant
-    // (`features.dot(EVAL_FEATURE_WEIGHTS) == evaluate_in_progress_raw`)
-    // holds.
-    let buff_tier_amounts = player_buff_tier_amounts(state);
-    let buff_love_score = buff_tier_amounts[0] as f32 * PLAYER_BUFF_LOVE_WEIGHT;
-    let buff_like_score = buff_tier_amounts[1] as f32 * PLAYER_BUFF_LIKE_WEIGHT;
-    let buff_meh_score = buff_tier_amounts[2] as f32 * PLAYER_BUFF_MEH_WEIGHT;
-    let buff_dislike_score = buff_tier_amounts[3] as f32 * PLAYER_BUFF_DISLIKE_WEIGHT;
-    // bead sts2-rs-adulv: wasted-block penalty mirroring the
-    // `eval_features` branch so `features.dot(EVAL_FEATURE_WEIGHTS) ==
-    // evaluate_in_progress_raw` (pinned by
-    // `eval_features_dot_weights_matches_evaluate_in_progress_raw`).
-    let wasted_block =
-        if !any_enemy_attack_intent(state) && !player_has_block_preserving_power(state) {
-            state.player.block.max(0) as f32 / WASTED_BLOCK_NORM
-        } else {
-            0.0
-        };
-    let wasted_block_score = wasted_block * WASTED_BLOCK_WEIGHT;
-    damage_dealt
-        + alive_score
-        // issue #253: potion term scaled off the swept victory knob via
-        // in_progress_potion_weight() (default == POTIONS_WEIGHT = 2.0, so the
-        // EVAL_FEATURE_WEIGHTS dot-product invariant holds when the env var is
-        // unset). Narrow leaf is live only under `eval-strong` / `STS2_RUNAI_LEAF=texel`.
-        + potions * in_progress_potion_weight()
-        + round * ROUND_WEIGHT
-        + player_hp_score
-        + threat_score
-        + vuln_score
-        + weak_score
-        + strength_score
-        + cliff_score
-        + energy_wasted_score
-        + cards_drawn_score
-        + playable_cards_score
-        + survival_horizon_score
-        + curse_in_hand_score
-        + time_pressure_score
-        + time_to_lethal_score
-        + player_vuln_score
-        + player_weak_score
-        + player_frail_score
-        + barricade_block_score
-        + enemy_artifact_score
-        + enemy_slippery_score
-        + exhaust_curse_score
-        + buff_love_score
-        + buff_like_score
-        + buff_meh_score
-        + buff_dislike_score
-        + wasted_block_score
-}
-
-/// MCTS reward from the **player's** perspective.
-///   * `(true,  v)` — combat over, player won. `v ∈ [0.5, 1.0]` per
-///     [`evaluate_victory`]: higher HP + potions kept + faster win
-///     score higher.
-///   * `(true, -1.0)` — combat over, player lost. Flat — there is no
-///     gradient on losses (lightspeed's loss eval is only used for
-///     in-progress positions; once the player is dead, the loss is
-///     total).
-///   * `(false, 0.0)` — combat still in progress.
-///
-/// Bead `sts2-rs-v2oh`: replaced the binary `±1.0` reward with the
-/// sts_lightspeed-derived continuous formula so MCTS can distinguish
-/// "win at 1 HP" from "win at 80 HP" in the value backup, fixing the
-/// "Blood Wall ranks above Strike on free turns" pathology where
-/// the old reward gave both lines identical Q.
-#[must_use]
-pub fn terminal_value(state: &CombatState) -> (bool, f32) {
-    if state.is_over {
-        if state.player_won {
-            (true, evaluate_victory(state))
-        } else {
-            (true, -1.0)
-        }
-    } else {
-        (false, 0.0)
-    }
 }
 
 /// Bead `sts2-rs-722vx-A`: cards whose entire value is "buff every
@@ -15901,28 +13548,6 @@ fn is_zero_cost_buff_prior(card_id: cards::CardId) -> bool {
     // zero-cost-buff-prior pattern and was dropped from this list.
 }
 
-/// Enumerate every action that is legal in the current state.
-///
-/// Branches on `pending_choice` first: when a choice is open, **only**
-/// `Action::ResolveChoice` variants are legal (mirrors the Python
-/// `select_card` short-circuit in `combat.legal_actions`).
-///
-/// Otherwise, in `PlayerPlayPhase`:
-///   * `Action::PlayCard` for every hand index whose card cost ≤ energy
-///     and whose target requirements can be satisfied. Targeted enemy
-///     cards generate one action per alive enemy slot.
-///   * `Action::DrinkPotion` for every potion slot except
-///     character-locked (wrong character) and `PotionUsage.Automatic`
-///     slots (target is `None` for non-targeted potions — Phase 7 will
-///     refine the target predicate).
-///     Never the legacy `Action::UsePotion` alias, which no producer in
-///     this crate emits (asserted by
-///     `legal_actions_emits_drink_potion_per_slot`).
-///   * `Action::EndTurn` is always legal.
-///
-/// Outside `PlayerPlayPhase`, only `Action::EndTurn` is returned as the
-/// trivial fallback; in practice MCTS callers should not be querying
-/// non-play phases, but a non-empty list keeps rollout loops well-formed.
 /// Base star cost per card — C# `CardModel.CanonicalStarCost` (default
 /// `-1` → effective `max(0, -1) == 0`, i.e. star-payable by anyone). Only
 /// the 21 Regent star cards override it (`MegaCrit.Sts2.Core.Models.Cards/
@@ -16474,28 +14099,10 @@ pub(crate) fn push_card_play_actions_with(
                 }
             }
             cards::TargetType::Self_ | cards::TargetType::None => {
-                // Co-op `AnyAlly` cards (spec-collapsed to `Self_`): with two
-                // or more living teammates the player picks one, so each is
-                // its own `PlayCardAtAlly`. With one the play stays an
-                // untargeted `PlayCard` (it can only land on them).
-                let allies = if card_effects::card_is_any_ally(card.card_id) {
-                    crate::coop::any_ally_targets(state)
-                } else {
-                    SmallVec::new()
-                };
-                if allies.len() >= 2 {
-                    for ally in allies {
-                        out.push(Action::PlayCardAtAlly {
-                            hand_index: hi_u8,
-                            ally,
-                        });
-                    }
-                } else {
-                    out.push(Action::PlayCard {
-                        hand_index: hi_u8,
-                        target: None,
-                    });
-                }
+                out.push(Action::PlayCard {
+                    hand_index: hi_u8,
+                    target: None,
+                });
             }
             cards::TargetType::AllEnemies | cards::TargetType::Random => {
                 // No targeting choice surfaced; engine resolves the
@@ -16509,18 +14116,32 @@ pub(crate) fn push_card_play_actions_with(
     }
 }
 
+/// Enumerate every action that is legal in the current state.
+///
+/// Branches on `pending_choice` first: when a choice is open, **only**
+/// `Action::ResolveChoice` variants are legal (mirrors the Python
+/// `select_card` short-circuit in `combat.legal_actions`).
+///
+/// Otherwise, in `PlayerPlayPhase`:
+///   * `Action::PlayCard` for every hand index whose card cost ≤ energy
+///     and whose target requirements can be satisfied. Targeted enemy
+///     cards generate one action per alive enemy slot.
+///   * `Action::DrinkPotion` for every potion slot except
+///     character-locked (wrong character) and `PotionUsage.Automatic`
+///     slots (target is `None` for non-targeted potions — Phase 7 will
+///     refine the target predicate).
+///     Never the legacy `Action::UsePotion` alias, which no producer in
+///     this crate emits (asserted by
+///     `legal_actions_emits_drink_potion_per_slot`).
+///   * `Action::EndTurn` is always legal.
+///
+/// Outside `PlayerPlayPhase`, only `Action::EndTurn` is returned as the
+/// trivial fallback; in practice MCTS callers should not be querying
+/// non-play phases, but a non-empty list keeps rollout loops well-formed.
 #[must_use]
 pub fn legal_actions(state: &CombatState) -> SmallVec<[Action; 16]> {
     let mut out: SmallVec<[Action; 16]> = SmallVec::new();
     if state.is_over {
-        return out;
-    }
-    // Co-op: a dead player is ready to end the turn and does nothing else
-    // (C# `PlayerCmd.EndTurn` for a player who dies on their side's turn).
-    if crate::coop::is_out(state) && state.pending_choice.is_none() {
-        if state.phase == CombatPhase::PlayerPlayPhase {
-            out.push(Action::EndTurn);
-        }
         return out;
     }
     if let Some(pc) = state.pending_choice.as_ref() {
@@ -16631,13 +14252,7 @@ pub fn legal_actions(state: &CombatState) -> SmallVec<[Action; 16]> {
     // fan-out for `AnyEnemy` potions like FirePotion) is deferred to
     // P7-8 / `sts2-rs-h9u`; for now every action is emitted with
     // `target: None` and the dispatcher resolves targets internally.
-    // A joint search's teammate plays their cards only, as `play_teammates`
-    // does.
-    let potions = if state.coop.joint_acting.is_some() {
-        &[][..]
-    } else {
-        &state.player.potions[..]
-    };
+    let potions = &state.player.potions[..];
     // An empty roster (a bare test board) keeps every potion.
     let any_enemy_alive = state.enemy_uids.is_empty()
         || state.enemy_uids.iter().any(|uid| {
@@ -16676,14 +14291,6 @@ pub fn legal_actions(state: &CombatState) -> SmallVec<[Action; 16]> {
             potion_slot: slot as u8,
             target: None,
         });
-        // Co-op: an `AnyPlayer` potion can go to a living teammate instead.
-        for ally in crate::coop::potion_throw_targets(state, *kind) {
-            #[allow(clippy::cast_possible_truncation)]
-            out.push(Action::DrinkPotionAtAlly {
-                potion_slot: slot as u8,
-                ally,
-            });
-        }
     }
 
     // End turn is always legal in PlayerPlayPhase.
@@ -16748,9 +14355,6 @@ fn unpack_after_drawn_walk(packed: i32) -> Option<(u32, u32, bool, bool)> {
 }
 
 #[cfg(test)]
-mod cost_model_audit_tests;
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -16775,7 +14379,7 @@ mod tests {
                 force_exhaust: false,
                 parent_chain: SmallVec::new(),
                 continuation: Some(AutoPlayLoopCont {
-                    resume_fn: bump,
+                    resume_fn: continuation::AutoplayCallback::new("test/bump", bump),
                     iters: 1,
                     uids: SmallVec::new(),
                     force_exhaust: false,
@@ -16785,32 +14389,6 @@ mod tests {
         );
         assert!(!parked);
         assert_eq!(state.player.energy, 1, "the loop continuation ran");
-    }
-
-    #[test]
-    fn play_log_defaults_empty_and_off() {
-        let te = TurnEvents::default();
-        assert!(te.card_play_log.is_empty());
-        assert!(
-            !te.record_card_play_log,
-            "recording must default OFF for parity safety"
-        );
-    }
-
-    #[test]
-    fn play_log_entry_roundtrips_fields() {
-        let e = PlayLogEntry {
-            card_id: crate::cards::CardId::StrikeIronclad,
-            upgraded: true,
-            energy_spent: 2,
-            auto_played: true,
-            target: Some(1),
-        };
-        assert_eq!(e.card_id, crate::cards::CardId::StrikeIronclad);
-        assert!(e.upgraded);
-        assert_eq!(e.energy_spent, 2);
-        assert!(e.auto_played);
-        assert_eq!(e.target, Some(1));
     }
 
     /// Minimal alive enemy Creature for legal-action gating tests.
@@ -17906,9 +15484,7 @@ mod tests {
         assert!(!s.is_over, "default is_over");
         assert!(!s.player_won, "default player_won");
         assert!(!s.is_elite, "default is_elite");
-        assert_eq!(s.energy_wasted, 0, "default energy_wasted");
         assert_eq!(s.cards_drawn, 0, "default cards_drawn");
-        assert_eq!(s.pending_run_gold_loss, 0, "default pending_run_gold_loss");
         assert!(s.pending_choice.is_none(), "default pending_choice");
         assert!(s.pending_play.is_none(), "default pending_play");
         assert!(
@@ -17922,7 +15498,6 @@ mod tests {
         assert!(s.last_added_card.is_none(), "default last_added_card");
         assert!(s.active_attack.is_none(), "default active_attack");
         assert!(s.master_deck.is_empty(), "default master_deck empty");
-        assert!(s.allies.is_empty(), "default allies empty");
         assert!(s.enemy_uids.is_empty(), "default enemy_uids empty");
     }
 
@@ -18238,11 +15813,10 @@ mod tests {
         for case in cases {
             let label: &'static str = match case {
                 Action::PlayCard { .. } => "play_card",
-                Action::PlayCardAtAlly { .. } => "play_card_at_ally",
                 Action::EndTurn => "end_turn",
                 Action::UsePotion { .. } => "use_potion",
                 Action::DrinkPotion { .. } => "drink_potion",
-                Action::DrinkPotionAtAlly { .. } => "drink_potion_at_ally",
+                Action::DiscardPotion { .. } => "discard_potion",
                 Action::Channel { .. } => "channel",
                 Action::Evoke { .. } => "evoke",
                 Action::ResolveChoice { .. } => "resolve_choice",
@@ -18256,775 +15830,6 @@ mod tests {
         let uid = CardUid::new(42).expect("non-zero");
         assert_eq!(uid.get(), 42);
         assert!(CardUid::new(0).is_none());
-    }
-
-    #[test]
-    fn terminal_value_reports_win_loss_and_inprogress() {
-        let mut s = CombatState::default();
-        assert_eq!(terminal_value(&s), (false, 0.0));
-        assert!(!is_terminal(&s));
-        s.is_over = true;
-        s.player_won = true;
-        // Default state has player.current_hp = 0 and 0 potions, so the
-        // victory eval bottoms out at the win-bucket floor of 0.5. Bead
-        // `sts2-rs-v2oh` replaced the flat +1 reward with a continuous
-        // HP/potion-weighted score; see `evaluate_victory`. A real victory
-        // from a healthy player will score well above 0.5.
-        let (term, v) = terminal_value(&s);
-        assert!(term);
-        assert!((v - 0.5).abs() < 1e-6, "expected floor 0.5, got {v}");
-
-        // High-HP win with potions in pocket scores near 1.0.
-        s.player.current_hp = 80;
-        s.player.max_hp = 80;
-        s.player
-            .potions
-            .push(crate::potions::PotionKind::BlockPotion);
-        s.player
-            .potions
-            .push(crate::potions::PotionKind::AttackPotion);
-        let (_, v_healthy) = terminal_value(&s);
-        assert!(
-            v_healthy > 0.7,
-            "healthy victory should score well above floor: got {v_healthy}"
-        );
-
-        s.player_won = false;
-        // Losses are flat -1.0 regardless of remaining state.
-        assert_eq!(terminal_value(&s), (true, -1.0));
-        assert!(is_terminal(&s));
-    }
-
-    #[test]
-    fn evaluate_victory_is_monotone_in_hp_and_potions() {
-        let mut s = CombatState {
-            is_over: true,
-            player_won: true,
-            ..CombatState::default()
-        };
-        s.player.max_hp = 80;
-
-        s.player.current_hp = 1;
-        let v_low = evaluate_victory(&s);
-        s.player.current_hp = 80;
-        let v_high = evaluate_victory(&s);
-        assert!(
-            v_high > v_low,
-            "more HP should score higher: low={v_low} high={v_high}"
-        );
-
-        s.player.current_hp = 40;
-        let v_no_pots = evaluate_victory(&s);
-        s.player
-            .potions
-            .push(crate::potions::PotionKind::BlockPotion);
-        let v_with_pot = evaluate_victory(&s);
-        assert!(
-            v_with_pot > v_no_pots,
-            "holding a potion at victory should score higher: \
-             no_pots={v_no_pots} with_pot={v_with_pot}"
-        );
-
-        // Floor: even a 1-HP no-potion win is still in the Win bucket.
-        s.player.current_hp = 1;
-        s.player.potions.clear();
-        assert!(evaluate_victory(&s) >= 0.5);
-    }
-
-    #[test]
-    fn evaluate_in_progress_stays_inside_widened_clamp() {
-        // GH issue #11: the in-progress eval is now soft-saturated via
-        // `tanh(raw / IN_PROGRESS_DIVISOR)` so the Q-gradient survives
-        // at the extremes (near-dead vs. fully-dead enemies must not
-        // project to the same plateau). `tanh` is asymptotic to `±1.0`
-        // and never reaches it, so the `±1.0` reservation for
-        // `terminal_value` still holds — every eval lives strictly
-        // inside `(-1.0, 1.0)`.
-        let mut s = CombatState::default();
-        let v_empty = evaluate_in_progress(&s);
-        assert!(
-            v_empty.abs() < 1.0,
-            "empty state outside tanh band: {v_empty}"
-        );
-
-        // Saturate the positive side: simulate "no enemies in arena
-        // and a long-running, potion-rich game".
-        s.round = 30;
-        s.player
-            .potions
-            .push(crate::potions::PotionKind::BlockPotion);
-        s.player
-            .potions
-            .push(crate::potions::PotionKind::AttackPotion);
-        let v_pos = evaluate_in_progress(&s);
-        assert!(v_pos < 1.0, "positive-bias eval above tanh band: {v_pos}");
-        // The post-`tidt` joint-refit divisor (114.56) targets the 99th
-        // percentile of the joint starter+realistic-floor-40+ distribution
-        // (p99 ≈ 51.55 raw, → 0.45 normalized). This test state isn't a
-        // p99 state — it's a moderate "long-game, potion-rich, no enemies"
-        // positive — so its post-rescale magnitude under the joint divisor
-        // is ~0.17. The load-bearing invariant is that a positive-bias
-        // state stays strictly positive (i.e. the rescale doesn't compress
-        // the signal into the `Tie` bucket); the pre-`zzpb` `±0.49` clamp
-        // ceiling is no longer relevant under the wider `±0.9` band.
-        assert!(
-            v_pos > 0.0,
-            "post-rescale positive-bias eval must stay positive: {v_pos}"
-        );
-    }
-
-    #[test]
-    fn eval_features_dot_weights_matches_evaluate_in_progress_raw() {
-        // bead sts2-rs-uxyf (vsqc.2): the Python Texel harness fits
-        // weights `w` over `eval_features` such that
-        // `sigmoid(K · features.dot(w)) ≈ outcome`. For the
-        // refactoring to be safe, the linear sum
-        // `features.dot(EVAL_FEATURE_WEIGHTS)` must equal
-        // `evaluate_in_progress_raw` to within f32 noise on a
-        // synthetic sanity grid.
-        let mut s = CombatState::default();
-        s.player.max_hp = 80;
-        s.player.current_hp = 40;
-        s.player.block = 5;
-        s.round = 7;
-        s.energy_wasted = 3;
-        s.cards_drawn = 12;
-        let feats = eval_features(&s);
-        let dot: f32 = feats
-            .iter()
-            .zip(EVAL_FEATURE_WEIGHTS.iter())
-            .map(|(f, w)| f * w)
-            .sum();
-        let raw = evaluate_in_progress_raw(&s);
-        assert!(
-            (dot - raw).abs() < 1e-4,
-            "feature dot product must equal raw evaluator: dot={dot} raw={raw}"
-        );
-    }
-
-    /// Bead `sts2-rs-adulv`: wasted-block feature fires only when no
-    /// alive non-minion enemy telegraphs Attack/MultiAttack **and** the
-    /// player holds no block-preserving Power. Drives the
-    /// `defend_no_attack_intent` blunder fix.
-    #[test]
-    #[allow(clippy::float_cmp)] // exact-zero pin: feature suppressed.
-    fn wasted_block_penalty_fires_only_on_no_attack_intent_and_no_preserver() {
-        use std::num::NonZeroU32;
-        let player_uid = NonZeroU32::new(1).expect("non-zero");
-        let enemy_uid = NonZeroU32::new(2).expect("non-zero");
-
-        let mut base = CombatState::default();
-        base.player.max_hp = 80;
-        base.player.current_hp = 60;
-        base.player.block = 15;
-        base.player.creature_uid = Some(CreatureUid(player_uid));
-        base.creatures.push(Creature {
-            id: player_uid,
-            current_hp: 60,
-            max_hp: 80,
-            block: 15,
-            powers: SmallVec::new(),
-            species: None,
-            intent: None,
-            intent_history: IntentHistory::default(),
-            monster_id: crate::MonsterId(""),
-            ai: None,
-        });
-        // Enemy telegraphing BUFF (no Attack intent).
-        base.creatures.push(Creature {
-            id: enemy_uid,
-            current_hp: 40,
-            max_hp: 40,
-            block: 0,
-            powers: SmallVec::new(),
-            species: Some(monsters::MonsterKind::Nibbit),
-            intent: Some(monsters::Intent::Defend { block: 5 }),
-            intent_history: IntentHistory::default(),
-            monster_id: crate::MonsterId("Nibbit"),
-            ai: None,
-        });
-        base.enemy_uids.push(CreatureUid(enemy_uid));
-
-        // Probe 1: no attack intent + no preserving power → feature
-        // fires (15 / 50 = 0.3).
-        let feats = eval_features(&base);
-        let wasted_idx = EVAL_FEATURE_NAMES
-            .iter()
-            .position(|n| *n == "wasted_block")
-            .expect("wasted_block column present");
-        assert!(
-            (feats[wasted_idx] - 0.3).abs() < 1e-4,
-            "expected wasted_block = 15/50 = 0.3, got {}",
-            feats[wasted_idx]
-        );
-
-        // Probe 2: gain Metallicize → preserving power, feature
-        // suppressed.
-        let mut with_metal = base.clone();
-        let metal_uid = PowerUid::new(7).expect("non-zero");
-        with_metal.powers.push(Power {
-            id: metal_uid.0,
-            kind: PowerKind::Metallicize,
-            amount: 3,
-            counter: 0,
-            applier: None,
-            skip_next_tick: false,
-        });
-        with_metal.creatures[0].powers.push(metal_uid);
-        let feats_metal = eval_features(&with_metal);
-        assert_eq!(
-            feats_metal[wasted_idx], 0.0,
-            "Metallicize must suppress wasted_block, got {}",
-            feats_metal[wasted_idx]
-        );
-
-        // Probe 3: enemy switches to Attack → feature suppressed.
-        let mut with_attack = base.clone();
-        with_attack.creatures[1].intent = Some(monsters::Intent::Attack { damage: 6 });
-        let feats_attack = eval_features(&with_attack);
-        assert_eq!(
-            feats_attack[wasted_idx], 0.0,
-            "Attack intent must suppress wasted_block, got {}",
-            feats_attack[wasted_idx]
-        );
-
-        // Probe 4: dot-product invariant survives the new column.
-        let dot: f32 = feats
-            .iter()
-            .zip(EVAL_FEATURE_WEIGHTS.iter())
-            .map(|(f, w)| f * w)
-            .sum();
-        let raw = evaluate_in_progress_raw(&base);
-        assert!(
-            (dot - raw).abs() < 1e-4,
-            "dot/raw mismatch with wasted_block feature: dot={dot} raw={raw}"
-        );
-    }
-
-    #[test]
-    fn eval_features_column_order_matches_names() {
-        // bead sts2-rs-uxyf (vsqc.2): the column-order arrays must
-        // stay in lockstep so the Python harness's header parses
-        // correctly.
-        assert_eq!(EVAL_FEATURE_NAMES.len(), EVAL_FEATURE_WEIGHTS.len());
-        assert_eq!(
-            EVAL_FEATURE_NAMES.len(),
-            eval_features(&CombatState::default()).len()
-        );
-    }
-
-    /// Bead `sts2-rs-4wie` (bottled_ai audit B-1): with player
-    /// Intangible up, the threat term must clamp to 1 dmg/hit so a
-    /// telegraphed 30-damage 2-hit attack reads as 2 dmg (then minus
-    /// block) instead of 30. We compare two states identical except
-    /// for an Intangible power on the player's mirror Creature and
-    /// assert the Intangible state evaluates strictly higher (less
-    /// threat-pessimism).
-    #[test]
-    fn evaluate_in_progress_intangible_caps_threat_term() {
-        use std::num::NonZeroU32;
-        let mut base = CombatState::default();
-        base.player.max_hp = 80;
-        base.player.current_hp = 40;
-        base.player.block = 0;
-
-        // Wire a player-mirror Creature (uid=1) so player_has_intangible
-        // can resolve the Power lookup.
-        let player_uid = NonZeroU32::new(1).expect("non-zero");
-        base.player.creature_uid = Some(CreatureUid(player_uid));
-        base.creatures.push(Creature {
-            id: player_uid,
-            current_hp: 40,
-            max_hp: 80,
-            block: 0,
-            powers: SmallVec::new(),
-            species: None,
-            intent: None,
-            intent_history: IntentHistory::default(),
-            monster_id: crate::MonsterId(""),
-            ai: None,
-        });
-
-        // One non-minion enemy telegraphing Attack(damage=15, hits=2)
-        // — net_incoming = 30, total_hits = 2.
-        let enemy_uid = NonZeroU32::new(2).expect("non-zero");
-        base.creatures.push(Creature {
-            id: enemy_uid,
-            current_hp: 50,
-            max_hp: 50,
-            block: 0,
-            powers: SmallVec::new(),
-            species: Some(monsters::MonsterKind::Nibbit),
-            intent: Some(monsters::Intent::MultiAttack {
-                damage: 15,
-                hits: 2,
-            }),
-            intent_history: IntentHistory::default(),
-            monster_id: crate::MonsterId("Nibbit"),
-            ai: None,
-        });
-        base.enemy_uids.push(CreatureUid(enemy_uid));
-
-        // Baseline: no Intangible.
-        let v_no_intangible = evaluate_in_progress(&base);
-
-        // With Intangible on the player.
-        let mut with_intangible = base.clone();
-        let intangible_uid = PowerUid::new(7).expect("non-zero");
-        with_intangible.powers.push(Power {
-            id: intangible_uid.0,
-            kind: PowerKind::Intangible,
-            amount: 1,
-            counter: 0,
-            applier: None,
-            skip_next_tick: false,
-        });
-        // The mirror Creature is at index 0 (we pushed it first).
-        with_intangible.creatures[0].powers.push(intangible_uid);
-
-        let v_intangible = evaluate_in_progress(&with_intangible);
-
-        assert!(
-            v_intangible > v_no_intangible,
-            "Intangible must reduce threat-term pessimism: \
-             without={v_no_intangible:.4} with={v_intangible:.4}"
-        );
-        // Sanity: helper agrees.
-        assert!(!player_has_intangible(&base));
-        assert!(player_has_intangible(&with_intangible));
-    }
-
-    /// ldd1c follow-up (`enemy_slippery_stacks` feature): clearing an
-    /// enemy's Slippery wall must raise the eval even when HP is
-    /// unchanged. `Vantom HP 181 Slippery 9` and `Vantom HP 181
-    /// Slippery 0` differ only in the negative-weighted
-    /// `enemy_slippery_stacks` column; the cleared state is strictly
-    /// better because the next attack lands at full damage instead of
-    /// 1. Compared on the pre-tanh `_raw` so a deep-negative boss
-    /// position can't saturate the signal away.
-    #[test]
-    fn evaluate_in_progress_ldd1c_rewards_clearing_enemy_slippery() {
-        use std::num::NonZeroU32;
-        let mut base = CombatState::default();
-        base.player.max_hp = 80;
-        base.player.current_hp = 60;
-
-        let enemy_uid = NonZeroU32::new(2).expect("non-zero");
-        base.creatures.push(Creature {
-            id: enemy_uid,
-            current_hp: 181,
-            max_hp: 181,
-            block: 0,
-            powers: SmallVec::new(),
-            species: Some(monsters::MonsterKind::Vantom),
-            intent: None,
-            intent_history: IntentHistory::default(),
-            monster_id: crate::MonsterId("Vantom"),
-            ai: None,
-        });
-        base.enemy_uids.push(CreatureUid(enemy_uid));
-
-        // Same position but with a 9-stack Slippery wall up.
-        let mut with_slippery = base.clone();
-        let slip_uid = PowerUid::new(7).expect("non-zero");
-        with_slippery.powers.push(Power {
-            id: slip_uid.0,
-            kind: PowerKind::Slippery,
-            amount: 9,
-            counter: 0,
-            applier: None,
-            skip_next_tick: false,
-        });
-        with_slippery.creatures[0].powers.push(slip_uid);
-
-        let v_wall_up = evaluate_in_progress_raw(&with_slippery);
-        let v_wall_clear = evaluate_in_progress_raw(&base);
-        assert!(
-            v_wall_clear > v_wall_up,
-            "clearing enemy Slippery must raise the eval: wall_up={v_wall_up:.4} cleared={v_wall_clear:.4}"
-        );
-
-        // The new column reads the stack count, and the dot/raw
-        // invariant still holds with the wall up.
-        let feats = eval_features(&with_slippery);
-        let idx = EVAL_FEATURE_NAMES
-            .iter()
-            .position(|n| *n == "enemy_slippery_stacks")
-            .expect("feature present");
-        assert!(
-            (feats[idx] - 9.0).abs() < 1e-6,
-            "slippery column reads stack count"
-        );
-        let dot: f32 = feats
-            .iter()
-            .zip(EVAL_FEATURE_WEIGHTS.iter())
-            .map(|(f, w)| f * w)
-            .sum();
-        let raw = evaluate_in_progress_raw(&with_slippery);
-        assert!(
-            (dot - raw).abs() < 1e-4,
-            "dot/raw mismatch with slippery feature: dot={dot} raw={raw}"
-        );
-    }
-
-    /// Bead `sts2-rs-infQb` (issue #29): regression for the
-    /// minion-spawn / parasite encounter family. When the named
-    /// non-minion enemy dies but minions are still alive, the engine
-    /// continues combat (PersonalHive from Entomancer,
-    /// PhrogParasite-on-death, Decimillipede splits, etc.). The
-    /// pre-fix leaf eval read `enemy_hp_ratio = 0` (no live
-    /// non-minions) and scored such positions as decisive wins
-    /// (Q ≈ +5.8), driving MCTS to End-turn-stall to the round cap.
-    /// The fix folds minion HP into the totals when no non-minion is
-    /// alive, so the eval reflects the real remaining threat.
-    #[test]
-    fn evaluate_in_progress_counts_minions_when_named_enemy_dead() {
-        use std::num::NonZeroU32;
-        let mut state = CombatState::default();
-        state.player.max_hp = 80;
-        state.player.current_hp = 40;
-
-        // Dead named enemy at slot 0 (e.g. Entomancer, HP 0/145).
-        let named_uid = NonZeroU32::new(2).expect("non-zero");
-        state.creatures.push(Creature {
-            id: named_uid,
-            current_hp: 0,
-            max_hp: 145,
-            block: 0,
-            powers: SmallVec::new(),
-            species: Some(monsters::MonsterKind::Nibbit),
-            intent: None,
-            intent_history: IntentHistory::default(),
-            monster_id: crate::MonsterId("Entomancer"),
-            ai: None,
-        });
-        state.enemy_uids.push(CreatureUid(named_uid));
-
-        // Live minion (PersonalHive) at full HP, still attacking.
-        let minion_uid = NonZeroU32::new(3).expect("non-zero");
-        let minion_power_uid = PowerUid::new(9).expect("non-zero");
-        state.powers.push(Power {
-            id: minion_power_uid.0,
-            kind: PowerKind::Minion,
-            amount: 1,
-            counter: 0,
-            applier: None,
-            skip_next_tick: false,
-        });
-        let mut minion_powers = SmallVec::new();
-        minion_powers.push(minion_power_uid);
-        state.creatures.push(Creature {
-            id: minion_uid,
-            current_hp: 20,
-            max_hp: 20,
-            block: 0,
-            powers: minion_powers,
-            species: Some(monsters::MonsterKind::Nibbit),
-            intent: Some(monsters::Intent::MultiAttack { damage: 3, hits: 7 }),
-            intent_history: IntentHistory::default(),
-            monster_id: crate::MonsterId("PersonalHive"),
-            ai: None,
-        });
-        state.enemy_uids.push(CreatureUid(minion_uid));
-
-        // Helper must report the minion totals as the fallback when
-        // every non-minion is dead.
-        let (cur, max, alive) = nonminion_enemy_hp_totals(&state);
-        assert_eq!(
-            (cur, max, alive),
-            (20, 20, 1),
-            "minion HP must back-fill when every non-minion is dead"
-        );
-
-        // The eval must score a still-live minion strictly lower
-        // than the same state with the minion also dead — pre-fix
-        // both registered as "decisive win" (`enemy_hp_ratio = 0`
-        // either way, so `damage_dealt = 11.04 * 1.0`). Post-fix the
-        // live-minion state reports ratio=20/20=1 → `damage_dealt
-        // = 0`, while the all-dead state still reports ratio=0/145=0
-        // → `damage_dealt = 11.04`. The Δ must be at least one full
-        // `DAMAGE_DEALT_WEIGHT` step.
-        let raw_live = evaluate_in_progress_raw(&state);
-        let mut all_dead = state.clone();
-        all_dead.creatures[1].current_hp = 0;
-        let raw_dead = evaluate_in_progress_raw(&all_dead);
-        assert!(
-            raw_dead - raw_live >= DAMAGE_DEALT_WEIGHT * 0.9,
-            "live-minion state must score strictly lower than all-dead: \
-             live={raw_live} dead={raw_dead} weight={DAMAGE_DEALT_WEIGHT}"
-        );
-    }
-
-    /// Bead `sts2-rs-ymvk` (bottled_ai audit B-2): with Barricade up,
-    /// end-of-turn block carries to the next turn and must score
-    /// strictly higher than the same state without Barricade. We
-    /// build two states identical except for the Barricade power on
-    /// the player's mirror Creature, give the player surplus block
-    /// (more than `net_incoming`) so the regular threat term is
-    /// already saturated, and assert the Barricade state evaluates
-    /// strictly higher.
-    #[test]
-    fn evaluate_in_progress_barricade_rewards_block_carryover() {
-        use std::num::NonZeroU32;
-        let mut base = CombatState::default();
-        base.player.max_hp = 80;
-        base.player.current_hp = 40;
-        // Surplus block: net_incoming below is 10, block is 30 — the
-        // existing threat term saturates at 0 unblocked, so any
-        // difference must come from the new barricade_block term.
-        base.player.block = 30;
-
-        let player_uid = NonZeroU32::new(1).expect("non-zero");
-        base.player.creature_uid = Some(CreatureUid(player_uid));
-        base.creatures.push(Creature {
-            id: player_uid,
-            current_hp: 40,
-            max_hp: 80,
-            block: 30,
-            powers: SmallVec::new(),
-            species: None,
-            intent: None,
-            intent_history: IntentHistory::default(),
-            monster_id: crate::MonsterId(""),
-            ai: None,
-        });
-
-        let enemy_uid = NonZeroU32::new(2).expect("non-zero");
-        base.creatures.push(Creature {
-            id: enemy_uid,
-            current_hp: 50,
-            max_hp: 50,
-            block: 0,
-            powers: SmallVec::new(),
-            species: Some(monsters::MonsterKind::Nibbit),
-            intent: Some(monsters::Intent::Attack { damage: 10 }),
-            intent_history: IntentHistory::default(),
-            monster_id: crate::MonsterId("Nibbit"),
-            ai: None,
-        });
-        base.enemy_uids.push(CreatureUid(enemy_uid));
-
-        let v_no_barricade = evaluate_in_progress(&base);
-
-        let mut with_barricade = base.clone();
-        let barricade_uid = PowerUid::new(7).expect("non-zero");
-        with_barricade.powers.push(Power {
-            id: barricade_uid.0,
-            kind: PowerKind::Barricade,
-            amount: 1,
-            counter: 0,
-            applier: None,
-            skip_next_tick: false,
-        });
-        with_barricade.creatures[0].powers.push(barricade_uid);
-
-        let v_barricade = evaluate_in_progress(&with_barricade);
-
-        assert!(
-            v_barricade > v_no_barricade,
-            "Barricade must credit end-of-turn block carryover: \
-             without={v_no_barricade:.4} with={v_barricade:.4}"
-        );
-        assert!(!player_has_barricade(&base));
-        assert!(player_has_barricade(&with_barricade));
-    }
-
-    /// Bead `sts2-rs-kpk5` (bottled_ai audit B-6): tiered player-side
-    /// buff counters score the eval strictly higher when the player
-    /// owns a LOVE-tier Power. Pin DemonForm amount=3 on the player
-    /// mirror Creature and compare against the same state without it;
-    /// the LOVE-tier feature with weight +3.0 must produce a strictly
-    /// positive delta.
-    #[test]
-    fn evaluate_in_progress_kpk5_rewards_love_tier_buff() {
-        use std::num::NonZeroU32;
-        let mut base = CombatState::default();
-        base.player.max_hp = 80;
-        base.player.current_hp = 40;
-
-        let player_uid = NonZeroU32::new(1).expect("non-zero");
-        base.player.creature_uid = Some(CreatureUid(player_uid));
-        base.creatures.push(Creature {
-            id: player_uid,
-            current_hp: 40,
-            max_hp: 80,
-            block: 0,
-            powers: SmallVec::new(),
-            species: None,
-            intent: None,
-            intent_history: IntentHistory::default(),
-            monster_id: crate::MonsterId(""),
-            ai: None,
-        });
-
-        let v_no_demon = evaluate_in_progress(&base);
-
-        let mut with_demon = base.clone();
-        let demon_uid = PowerUid::new(7).expect("non-zero");
-        with_demon.powers.push(Power {
-            id: demon_uid.0,
-            kind: PowerKind::DemonForm,
-            amount: 3,
-            counter: 0,
-            applier: None,
-            skip_next_tick: false,
-        });
-        with_demon.creatures[0].powers.push(demon_uid);
-
-        let v_demon = evaluate_in_progress(&with_demon);
-
-        assert!(
-            v_demon > v_no_demon,
-            "LOVE-tier buff (DemonForm 3) must score strictly higher: \
-             without={v_no_demon:.4} with={v_demon:.4}"
-        );
-
-        let tiers_no = player_buff_tier_amounts(&base);
-        let tiers_demon = player_buff_tier_amounts(&with_demon);
-        assert_eq!(tiers_no, [0, 0, 0, 0]);
-        assert_eq!(tiers_demon, [3, 0, 0, 0]);
-    }
-
-    #[test]
-    fn evaluate_in_progress_low_hp_cliff_amplifies_penalty() {
-        // bead sts2-rs-9nzs: states under 20% HP score strictly worse
-        // than the linear hp_ratio term alone predicts. Compare 5% HP
-        // (deep in the cliff zone) vs 20% HP (right at threshold;
-        // cliff contribution = 0). The cliff must contribute at least
-        // 50% more drop than the linear term alone would produce.
-        let mut at_threshold = CombatState::default();
-        at_threshold.player.max_hp = 100;
-        at_threshold.player.current_hp = 20;
-        let mut below = at_threshold.clone();
-        below.player.current_hp = 5;
-        let v_threshold = evaluate_in_progress(&at_threshold);
-        let v_below = evaluate_in_progress(&below);
-        let linear_only_drop = 0.15 * PLAYER_HP_WEIGHT / IN_PROGRESS_DIVISOR;
-        let actual_drop = v_threshold - v_below;
-        assert!(
-            actual_drop > linear_only_drop * 1.5,
-            "cliff must amplify low-HP penalty: linear_only={linear_only_drop:.4} \
-             actual={actual_drop:.4}"
-        );
-    }
-
-    #[test]
-    fn evaluate_in_progress_rewards_higher_player_hp() {
-        // bead sts2-rs-0962: player_hp_ratio term breaks the "5 HP and
-        // 80 HP look the same" compression. Two otherwise-identical
-        // states must yield a strictly higher eval for the healthier
-        // player.
-        let mut low = CombatState::default();
-        low.player.max_hp = 80;
-        low.player.current_hp = 5;
-        let mut high = low.clone();
-        high.player.current_hp = 80;
-        let v_low = evaluate_in_progress(&low);
-        let v_high = evaluate_in_progress(&high);
-        assert!(
-            v_high > v_low,
-            "higher HP must score higher: low={v_low} high={v_high}"
-        );
-    }
-
-    #[test]
-    fn evaluate_in_progress_penalizes_wound_in_hand() {
-        // bead sts2-rs-gzbh: adding a Wound (CardType::Status) to the
-        // player's hand must monotonically decrease the leaf eval.
-        // Builds a state with no curses/status held, then pushes a
-        // Wound CardUid into both the arena and `player.hand`, and
-        // asserts the post-eval is strictly less than the pre-eval.
-        use crate::cards::{Card, CardId, CardType};
-        use crate::CardUid;
-
-        let mut state = CombatState::default();
-        state.player.max_hp = 80;
-        state.player.current_hp = 80;
-        let v_clean = evaluate_in_progress(&state);
-
-        // Allocate a Wound into the arena and into the player's hand.
-        // The uid is one past the existing arena length (current default
-        // is empty), so the lookup-by-uid in `evaluate_in_progress_raw`
-        // finds the new card and classifies it as Status.
-        let next_raw = u32::try_from(state.cards.len() + 1).expect("arena fits in u32");
-        let uid = CardUid::new(next_raw).expect("non-zero");
-        let mut wound = Card::pod_defaults();
-        wound.uid = uid;
-        wound.card_id = CardId::Wound;
-        wound.card_type = CardType::Status;
-        state.cards.push(wound);
-        state.player.hand.push(uid);
-        let v_with_wound = evaluate_in_progress(&state);
-
-        assert!(
-            v_with_wound < v_clean,
-            "adding a Wound must decrease the leaf eval: clean={v_clean} with_wound={v_with_wound}"
-        );
-
-        // Second wound must decrease further (monotonicity, not just a
-        // single-step penalty). Reuses the same factory + arena pattern.
-        let next_raw2 = u32::try_from(state.cards.len() + 1).expect("arena fits in u32");
-        let uid2 = CardUid::new(next_raw2).expect("non-zero");
-        let mut wound2 = Card::pod_defaults();
-        wound2.uid = uid2;
-        wound2.card_id = CardId::Wound;
-        wound2.card_type = CardType::Status;
-        state.cards.push(wound2);
-        state.player.hand.push(uid2);
-        let v_with_two_wounds = evaluate_in_progress(&state);
-        assert!(
-            v_with_two_wounds < v_with_wound,
-            "second wound must decrease eval again: one={v_with_wound} two={v_with_two_wounds}"
-        );
-    }
-
-    /// Bead `sts2-rs-mbj0` (bottled_ai audit B-8): exhausting a Curse
-    /// or Status must monotonically *increase* the leaf eval — the
-    /// permanent deck-purification reward. Two-step: clean → wound in
-    /// hand (penalty) → wound moved to exhaust (eval recovers and then
-    /// nets to a higher value than clean because of the reward).
-    #[test]
-    fn evaluate_in_progress_rewards_curse_in_exhaust_pile() {
-        use crate::cards::{Card, CardId, CardType};
-        use crate::CardUid;
-
-        let mut state = CombatState::default();
-        state.player.max_hp = 80;
-        state.player.current_hp = 80;
-        let v_clean = evaluate_in_progress(&state);
-
-        let next_raw = u32::try_from(state.cards.len() + 1).expect("arena fits in u32");
-        let uid = CardUid::new(next_raw).expect("non-zero");
-        let mut wound = Card::pod_defaults();
-        wound.uid = uid;
-        wound.card_id = CardId::Wound;
-        wound.card_type = CardType::Status;
-        state.cards.push(wound);
-
-        // First: wound sitting in hand (penalty path — pins the
-        // existing gzbh contract under the new bigger schema).
-        state.player.hand.push(uid);
-        let v_in_hand = evaluate_in_progress(&state);
-        assert!(
-            v_in_hand < v_clean,
-            "wound in hand must lower eval: clean={v_clean} in_hand={v_in_hand}"
-        );
-
-        // Now move the wound from hand to exhaust pile. The
-        // hand-penalty disappears; the exhaust-pile reward fires.
-        state.player.hand.clear();
-        state.player.exhaust.push(uid);
-        let v_in_exhaust = evaluate_in_progress(&state);
-        assert!(
-            v_in_exhaust > v_clean,
-            "wound in exhaust must raise eval above clean baseline: \
-             clean={v_clean} in_exhaust={v_in_exhaust}"
-        );
-        assert!(
-            v_in_exhaust > v_in_hand,
-            "moving wound from hand to exhaust must raise eval: \
-             in_hand={v_in_hand} in_exhaust={v_in_exhaust}"
-        );
     }
 
     // ----------------------------------------------------------------
@@ -19057,275 +15862,6 @@ mod tests {
             applier: None,
             skip_next_tick: false,
         }
-    }
-
-    #[test]
-    fn time_pressure_signal_pins_softplus_shape() {
-        let at = time_pressure_signal(5, 5);
-        assert!(
-            (at - -std::f32::consts::LN_2).abs() < 1e-4,
-            "signal(round==threshold) must equal -ln2, got {at}"
-        );
-        let below = time_pressure_signal(0, 99);
-        assert!(
-            below.abs() < 1e-4,
-            "deep sub-threshold must be ~0, got {below}"
-        );
-        let above = time_pressure_signal(205, 5);
-        assert!(
-            (above - -200.0).abs() < 1e-2,
-            "deep post-threshold must ramp to -(round-threshold), got {above}"
-        );
-        assert!(
-            at <= 0.0 && below <= 0.0 && above <= 0.0,
-            "signal must be <= 0"
-        );
-        assert!(
-            time_pressure_signal(15, 5) < time_pressure_signal(6, 5),
-            "signal must strictly decrease past the threshold"
-        );
-    }
-
-    #[test]
-    fn monster_pressure_threshold_pins_vantom_and_default() {
-        assert_eq!(monster_pressure_threshold(monsters::MonsterKind::Vantom), 5);
-        assert_eq!(
-            monster_pressure_threshold(monsters::MonsterKind::Nibbit),
-            99
-        );
-    }
-
-    #[test]
-    fn evaluate_victory_pins_calibration() {
-        let mk = |hp: i32, potions: usize, round: u16| {
-            let mut s = CombatState {
-                is_over: true,
-                player_won: true,
-                ..CombatState::default()
-            };
-            s.player.max_hp = 100;
-            s.player.current_hp = hp;
-            for _ in 0..potions {
-                s.player
-                    .potions
-                    .push(crate::potions::PotionKind::BlockPotion);
-            }
-            s.round = round;
-            evaluate_victory(&s)
-        };
-        // Pinned at VICTORY_POTION_HP_EQUIV = 8 (range [3500, 17500]).
-        assert!((mk(50, 0, 0) - 0.678_571).abs() < 1e-3, "50hp/0pot/r0");
-        assert!(
-            (mk(50, 4, 0) - 0.792_857).abs() < 1e-3,
-            "50hp/4pot/r0 pins potions*8"
-        );
-        assert!(
-            (mk(50, 0, 50) - 0.676_786).abs() < 1e-4,
-            "50hp/0pot/r50 pins -round*0.01"
-        );
-    }
-
-    /// One HP-equivalent in the victory band is worth `0.5 * 100 / 14000` Q —
-    /// the same exchange rate [`evaluate_victory`] gives one point of
-    /// remaining HP. Pins the root-level potion opportunity-cost charge's
-    /// unit conversion (GH #447 follow-up).
-    #[test]
-    #[allow(clippy::float_cmp)] // 0.0 * k == 0.0 exactly.
-    fn victory_hp_equiv_to_q_matches_band_arithmetic() {
-        assert!((victory_hp_equiv_to_q(1.0) - 0.003_571_4).abs() < 1e-6);
-        assert!((victory_hp_equiv_to_q(8.0) - 0.028_571_4).abs() < 1e-6);
-        assert_eq!(victory_hp_equiv_to_q(0.0), 0.0);
-    }
-
-    /// Carry 1 is `evaluate_victory` exactly; carry 0 values every win as a
-    /// full-HP, full-belt win; in between, HP is worth `carry` of its usual
-    /// price (GH #771).
-    #[test]
-    #[allow(clippy::float_cmp)] // carry 1 must be bit-identical.
-    fn evaluate_victory_carry_blends_toward_a_full_win() {
-        let mk = |hp: i32, potions: usize| {
-            let mut s = CombatState {
-                is_over: true,
-                player_won: true,
-                ..CombatState::default()
-            };
-            s.player.max_hp = 80;
-            s.player.current_hp = hp;
-            for _ in 0..potions {
-                s.player.potions.push(PotionKind::BlockPotion);
-            }
-            s
-        };
-        for (hp, pots) in [(1, 0), (40, 1), (80, 3)] {
-            let s = mk(hp, pots);
-            assert_eq!(evaluate_victory_carry(&s, 1.0, 1.0), evaluate_victory(&s));
-        }
-        // Carry 0: HP and potions no longer separate two wins.
-        let (low, high) = (mk(5, 0), mk(75, 2));
-        assert_eq!(
-            evaluate_victory_carry(&low, 0.0, 0.0),
-            evaluate_victory_carry(&high, 0.0, 0.0)
-        );
-        assert_eq!(
-            evaluate_victory_carry(&low, 0.0, 0.0),
-            evaluate_victory_carry(&mk(80, 3), 1.0, 1.0)
-        );
-        // Carry 0.2: a 50-HP gap is worth a fifth of what it is at carry 1.
-        let gap = |c: f32| {
-            evaluate_victory_carry(&mk(70, 0), c, 1.0) - evaluate_victory_carry(&mk(20, 0), c, 1.0)
-        };
-        assert!((gap(0.2) - 0.2 * gap(1.0)).abs() < 1e-6);
-        // Potion carry 0 leaves HP priced as before.
-        assert!(
-            evaluate_victory_carry(&mk(70, 0), 1.0, 0.0)
-                > evaluate_victory_carry(&mk(20, 0), 1.0, 0.0)
-        );
-    }
-
-    /// Unset ⇒ λ defaults to the deployed `VICTORY_POTION_HP_EQUIV` and the
-    /// in-progress term collapses to the tuned `POTIONS_WEIGHT` (2.0), so the
-    /// dot-product invariant + calibration pins above hold untouched (#253).
-    #[test]
-    #[allow(clippy::float_cmp)] // exact-by-construction: default const / parsed literal.
-    fn potion_weight_defaults_to_victory_hp_equiv_when_env_unset() {
-        // This test's process must not have the override set.
-        std::env::remove_var("STS2_RUNAI_POTION_WEIGHT");
-        assert_eq!(potion_weight(), VICTORY_POTION_HP_EQUIV);
-        assert!((in_progress_potion_weight() - POTIONS_WEIGHT).abs() < 1e-6);
-    }
-
-    /// The env override scales both terms: victory = λ, in-progress = the tuned
-    /// base scaled by the sweep ratio `λ / VICTORY_POTION_HP_EQUIV` (#253). Runs
-    /// in its own nextest process so the `OnceLock` caches this λ.
-    #[test]
-    #[allow(clippy::float_cmp)] // exact-by-construction: parsed literal / ratio.
-    fn potion_weight_env_override_scales_victory_and_in_progress() {
-        std::env::set_var("STS2_RUNAI_POTION_WEIGHT", "12");
-        assert_eq!(potion_weight(), 12.0);
-        // in-progress = POTIONS_WEIGHT * (12 / 8) = 2.0 * 1.5 = 3.0
-        assert!((in_progress_potion_weight() - 3.0).abs() < 1e-6);
-        // A win terminal holding potions is worth strictly more at λ=12 than the
-        // same state's potion-free value plus the round penalty would allow.
-        let mut s = CombatState {
-            is_over: true,
-            player_won: true,
-            ..CombatState::default()
-        };
-        s.player.max_hp = 100;
-        s.player.current_hp = 50;
-        let no_potions = evaluate_victory(&s);
-        s.player
-            .potions
-            .push(crate::potions::PotionKind::BlockPotion);
-        assert!(
-            evaluate_victory(&s) > no_potions,
-            "held potion must raise the victory eval under λ=12"
-        );
-        std::env::remove_var("STS2_RUNAI_POTION_WEIGHT");
-    }
-
-    /// Unset ⇒ w defaults to 1.0: the surplus vanishes and the in-progress
-    /// HP term collapses to the tuned constant, so the dot-product
-    /// invariant + calibration pins above hold untouched (2026-07-18
-    /// HP-repricing campaign).
-    #[test]
-    #[allow(clippy::float_cmp)] // exact-by-construction: default const.
-    fn hp_weight_defaults_to_one_when_env_unset() {
-        // This test's process must not have the override set.
-        std::env::remove_var("STS2_RUNAI_HP_WEIGHT");
-        assert_eq!(hp_weight(), 1.0);
-        assert!((in_progress_hp_weight() - PLAYER_HP_WEIGHT).abs() < 1e-6);
-        let mut s = CombatState {
-            is_over: true,
-            player_won: true,
-            ..CombatState::default()
-        };
-        s.player.max_hp = 100;
-        s.player.current_hp = 80;
-        assert_eq!(victory_hp_surplus(&s), 0.0);
-    }
-
-    /// The env override prices HP at exactly `w ×` the default in-band
-    /// gradient via the OUT-OF-BAND surplus — the clamped victory band
-    /// itself stays untouched (the pilot-1 in-band version was
-    /// dose-compressed to ≤1.4× by the fixed band width). Runs in its
-    /// own nextest process so the `OnceLock` caches this w.
-    #[test]
-    #[allow(clippy::float_cmp)] // exact-by-construction: parsed literal.
-    fn hp_weight_env_override_prices_surplus_out_of_band() {
-        std::env::set_var("STS2_RUNAI_HP_WEIGHT", "4");
-        assert_eq!(hp_weight(), 4.0);
-        let mk = |hp: i32| {
-            let mut s = CombatState {
-                is_over: true,
-                player_won: true,
-                ..CombatState::default()
-            };
-            s.player.max_hp = 100;
-            s.player.current_hp = hp;
-            s
-        };
-        // The clamped band is IDENTICAL to deployed pricing under any w.
-        assert!(
-            (evaluate_victory(&mk(50)) - 0.678_571).abs() < 1e-3,
-            "clamped band must not move under w=4"
-        );
-        // Surplus = (w−1) · hp · VICTORY_HP_UNIT: the total per-HP price
-        // (in-band unit + surplus) is exactly w × the default unit.
-        let total_60 = evaluate_victory(&mk(60)) + victory_hp_surplus(&mk(60));
-        let total_20 = evaluate_victory(&mk(20)) + victory_hp_surplus(&mk(20));
-        assert!(
-            (total_60 - total_20 - 4.0 * 40.0 * VICTORY_HP_UNIT).abs() < 1e-4,
-            "40 HP must be worth exactly 4× the default gradient"
-        );
-        std::env::remove_var("STS2_RUNAI_HP_WEIGHT");
-    }
-
-    #[test]
-    fn nonminion_enemy_hp_totals_counts_live_nonminion_enemies() {
-        let player_uid = NonZeroU32::new(1).expect("non-zero");
-        let a_uid = NonZeroU32::new(2).expect("non-zero");
-        let b_uid = NonZeroU32::new(3).expect("non-zero");
-
-        let mut s = CombatState::default();
-        s.player.creature_uid = Some(CreatureUid(player_uid));
-        s.creatures.push(mg_creature(player_uid, 70, 80));
-
-        let weak_uid = PowerUid::new(7).expect("non-zero");
-        s.powers.push(mg_power(weak_uid, PowerKind::Weak, 1));
-        let mut a = mg_creature(a_uid, 30, 50);
-        a.powers.push(weak_uid);
-        s.creatures.push(a);
-        s.creatures.push(mg_creature(b_uid, 20, 40));
-        s.enemy_uids.push(CreatureUid(a_uid));
-        s.enemy_uids.push(CreatureUid(b_uid));
-
-        assert_eq!(nonminion_enemy_hp_totals(&s), (50, 90, 2));
-    }
-
-    #[test]
-    fn a_beaten_waterfall_giant_scores_as_a_dead_enemy() {
-        let giant_uid = NonZeroU32::new(2).expect("non-zero");
-        let other_uid = NonZeroU32::new(3).expect("non-zero");
-        let mut giant = mg_creature(giant_uid, 999_999_999, 999_999_999);
-        giant.species = Some(MonsterKind::WaterfallGiant);
-        let spawn_max = MonsterKind::WaterfallGiant.min_initial_hp(0);
-        assert!(giant.is_beaten_sentinel());
-        assert_eq!(giant.scored_hp(0), (0, spawn_max));
-        let live = mg_creature(other_uid, 30, 50);
-        assert!(!live.is_beaten_sentinel());
-        assert_eq!(live.scored_hp(0), (30, 50));
-
-        let mut s = CombatState::default();
-        s.creatures.push(giant);
-        s.creatures.push(live);
-        s.enemy_uids.push(CreatureUid(giant_uid));
-        s.enemy_uids.push(CreatureUid(other_uid));
-        assert_eq!(
-            nonminion_enemy_hp_totals(&s),
-            (30, spawn_max + 50, 1),
-            "the giant is fully removed, not a fresh 999,999,999-HP enemy"
-        );
     }
 
     /// C# `HellraiserPower.AfterCardDrawnEarly` (`HellraiserPower.cs:43-61`):
@@ -19388,258 +15924,6 @@ mod tests {
             "a finite enemy: plays"
         );
         assert_eq!(counter(&s), 0, "…and resets the count");
-    }
-
-    #[test]
-    fn nonminion_enemy_hp_totals_minion_fallback_edges() {
-        let live_uid = NonZeroU32::new(2).expect("non-zero");
-        let minion_uid = NonZeroU32::new(3).expect("non-zero");
-        let minion_power = PowerUid::new(7).expect("non-zero");
-
-        let mut s = CombatState::default();
-        s.powers.push(mg_power(minion_power, PowerKind::Minion, 1));
-        s.creatures.push(mg_creature(live_uid, 30, 50));
-        let mut m = mg_creature(minion_uid, 10, 20);
-        m.powers.push(minion_power);
-        s.creatures.push(m);
-        s.enemy_uids.push(CreatureUid(live_uid));
-        s.enemy_uids.push(CreatureUid(minion_uid));
-        assert_eq!(
-            nonminion_enemy_hp_totals(&s),
-            (30, 50, 1),
-            "live non-minion present → no minion fallback"
-        );
-
-        let mut dead = CombatState::default();
-        dead.powers
-            .push(mg_power(minion_power, PowerKind::Minion, 1));
-        let mut dm = mg_creature(minion_uid, 0, 20);
-        dm.powers.push(minion_power);
-        dead.creatures.push(dm);
-        dead.enemy_uids.push(CreatureUid(minion_uid));
-        assert_eq!(
-            nonminion_enemy_hp_totals(&dead),
-            (0, 0, 0),
-            "a dead minion must not surface via the fallback"
-        );
-    }
-
-    #[test]
-    fn player_buff_tier_and_debuff_amount_pin_like_meh_and_sum() {
-        let player_uid = NonZeroU32::new(1).expect("non-zero");
-        let mut s = CombatState::default();
-        s.player.creature_uid = Some(CreatureUid(player_uid));
-        s.creatures.push(mg_creature(player_uid, 40, 80));
-
-        let metal = PowerUid::new(7).expect("non-zero");
-        s.powers.push(mg_power(metal, PowerKind::Metallicize, 4));
-        s.creatures[0].powers.push(metal);
-        let blur = PowerUid::new(8).expect("non-zero");
-        s.powers.push(mg_power(blur, PowerKind::Blur, 2));
-        s.creatures[0].powers.push(blur);
-        let weak1 = PowerUid::new(9).expect("non-zero");
-        s.powers.push(mg_power(weak1, PowerKind::Weak, 1));
-        s.creatures[0].powers.push(weak1);
-        let weak2 = PowerUid::new(10).expect("non-zero");
-        s.powers.push(mg_power(weak2, PowerKind::Weak, 2));
-        s.creatures[0].powers.push(weak2);
-
-        assert_eq!(player_buff_tier(PowerKind::Metallicize), BuffTier::Like);
-        assert_eq!(player_buff_tier(PowerKind::Blur), BuffTier::Meh);
-        assert_eq!(player_buff_tier_amounts(&s), [0, 4, 2, 0]);
-        assert_eq!(player_debuff_amount(&s, PowerKind::Weak), 3);
-        assert_eq!(player_debuff_amount(&s, PowerKind::Frail), 0);
-        let mut no_mirror = s.clone();
-        no_mirror.player.creature_uid = None;
-        assert_eq!(player_debuff_amount(&no_mirror, PowerKind::Weak), 0);
-    }
-
-    #[test]
-    fn eval_features_dot_weights_covers_debuff_and_cliff_columns() {
-        let player_uid = NonZeroU32::new(1).expect("non-zero");
-        let enemy_uid = NonZeroU32::new(2).expect("non-zero");
-
-        let mut s = CombatState::default();
-        s.player.max_hp = 100;
-        s.player.current_hp = 5;
-        s.player.creature_uid = Some(CreatureUid(player_uid));
-        s.creatures.push(mg_creature(player_uid, 5, 100));
-
-        let pv = PowerUid::new(7).expect("non-zero");
-        s.powers.push(mg_power(pv, PowerKind::Vulnerable, 2));
-        s.creatures[0].powers.push(pv);
-        let pw = PowerUid::new(8).expect("non-zero");
-        s.powers.push(mg_power(pw, PowerKind::Weak, 1));
-        s.creatures[0].powers.push(pw);
-        let pf = PowerUid::new(9).expect("non-zero");
-        s.powers.push(mg_power(pf, PowerKind::Frail, 1));
-        s.creatures[0].powers.push(pf);
-
-        let mut enemy = mg_creature(enemy_uid, 40, 50);
-        let ew = PowerUid::new(10).expect("non-zero");
-        s.powers.push(mg_power(ew, PowerKind::Weak, 3));
-        enemy.powers.push(ew);
-        let ea = PowerUid::new(11).expect("non-zero");
-        s.powers.push(mg_power(ea, PowerKind::Artifact, 1));
-        enemy.powers.push(ea);
-        s.creatures.push(enemy);
-        s.enemy_uids.push(CreatureUid(enemy_uid));
-
-        {
-            use crate::cards::{Card, CardId, CardType};
-            use crate::CardUid;
-            let next_raw = u32::try_from(s.cards.len() + 1).expect("fits u32");
-            let uid = CardUid::new(next_raw).expect("non-zero");
-            let mut wound = Card::pod_defaults();
-            wound.uid = uid;
-            wound.card_id = CardId::Wound;
-            wound.card_type = CardType::Status;
-            s.cards.push(wound);
-            s.player.hand.push(uid);
-        }
-
-        let feats = eval_features(&s);
-        for name in [
-            "weak_stacks",
-            "cliff_excess_sq",
-            "curse_in_hand",
-            "player_vuln_stacks",
-            "player_weak_stacks",
-            "player_frail_stacks",
-            "enemy_artifact_stacks",
-        ] {
-            let idx = EVAL_FEATURE_NAMES
-                .iter()
-                .position(|n| *n == name)
-                .unwrap_or_else(|| panic!("column {name} present"));
-            assert!(
-                feats[idx].abs() > 0.0,
-                "fixture must drive {name} non-zero, got {}",
-                feats[idx]
-            );
-        }
-
-        let dot: f32 = feats
-            .iter()
-            .zip(EVAL_FEATURE_WEIGHTS.iter())
-            .map(|(f, w)| f * w)
-            .sum();
-        let raw = evaluate_in_progress_raw(&s);
-        assert!(
-            (dot - raw).abs() < 1e-4,
-            "weighted feature dot must equal raw evaluator across all columns: \
-             dot={dot} raw={raw}"
-        );
-    }
-
-    #[test]
-    fn player_has_power_predicates_reject_zero_amount_and_foreign_powers() {
-        let player_uid = NonZeroU32::new(1).expect("non-zero");
-        let with_power = |kind: PowerKind, amount: i32| {
-            let mut s = CombatState::default();
-            s.player.creature_uid = Some(CreatureUid(player_uid));
-            s.creatures.push(mg_creature(player_uid, 40, 80));
-            let p = PowerUid::new(7).expect("non-zero");
-            s.powers.push(mg_power(p, kind, amount));
-            s.creatures[0].powers.push(p);
-            s
-        };
-
-        assert!(!player_has_intangible(&with_power(
-            PowerKind::Intangible,
-            0
-        )));
-        assert!(player_has_intangible(&with_power(PowerKind::Intangible, 1)));
-        assert!(!player_has_barricade(&with_power(PowerKind::Barricade, 0)));
-        assert!(player_has_barricade(&with_power(PowerKind::Barricade, 1)));
-        assert!(!player_has_block_preserving_power(&with_power(
-            PowerKind::Metallicize,
-            0
-        )));
-        assert!(player_has_block_preserving_power(&with_power(
-            PowerKind::Metallicize,
-            3
-        )));
-        assert!(!player_has_intangible(&with_power(PowerKind::Strength, 5)));
-        assert!(!player_has_barricade(&with_power(PowerKind::Strength, 5)));
-        assert!(!player_has_block_preserving_power(&with_power(
-            PowerKind::Strength,
-            5
-        )));
-    }
-
-    // ---- potions ----
-
-    #[test]
-    fn mg_procure_random_potion_empty_belt_pushes_one_eligible() {
-        let mut state = CombatState::default();
-        state.player.character = Some(crate::potions::CharacterId::Ironclad);
-        assert!(state.player.potions.is_empty());
-
-        let added = state.procure_random_potion();
-
-        assert!(
-            added,
-            "procure on an empty belt with a character must return true"
-        );
-        assert_eq!(
-            state.player.potions.len(),
-            1,
-            "exactly one potion must be pushed"
-        );
-        let pushed = state.player.potions[0];
-        assert!(
-            !pushed.is_event_only(),
-            "pushed potion must not be event-only: {pushed:?}"
-        );
-        match pushed.character_lock() {
-            None => {}
-            Some(locked) => assert_eq!(
-                locked,
-                crate::potions::CharacterId::Ironclad,
-                "pushed potion must not be locked to a different character: {pushed:?}"
-            ),
-        }
-    }
-
-    #[test]
-    fn mg_procure_random_potion_at_cap_is_noop() {
-        let mut state = CombatState::default();
-        state.player.character = Some(crate::potions::CharacterId::Ironclad);
-        state.player.potion_slots = 1;
-        assert_eq!(state.player.effective_potion_slots(), 1);
-        state
-            .player
-            .potions
-            .push(crate::potions::PotionKind::BlockPotion);
-        assert_eq!(state.player.potions.len(), 1);
-
-        let added = state.procure_random_potion();
-
-        assert!(!added, "procure at the slot cap must return false");
-        assert_eq!(
-            state.player.potions.len(),
-            1,
-            "procure at the slot cap must add nothing"
-        );
-    }
-
-    #[test]
-    fn mg_fill_empty_potion_slots_fills_to_cap_and_counts() {
-        let mut state = CombatState::default();
-        state.player.character = Some(crate::potions::CharacterId::Ironclad);
-        state.player.potion_slots = 3;
-        assert_eq!(state.player.effective_potion_slots(), 3);
-        assert!(state.player.potions.is_empty());
-
-        let filled = state.fill_empty_potion_slots();
-
-        assert_eq!(filled, 3, "must report exactly 3 slots filled");
-        assert_eq!(
-            state.player.potions.len(),
-            3,
-            "belt must be filled to the 3-slot cap"
-        );
     }
 
     // ---- creature management ----
@@ -21245,78 +17529,6 @@ mod tests {
         );
     }
 
-    /// GH #604: the loot term prices the three things a fleeing thief takes
-    /// with it, and every one of them zeroes out when the thief is killed
-    /// instead.
-    // Exact equality is the assertion: a reclaimed steal must zero the charge
-    // outright, not merely shrink it.
-    #[allow(clippy::float_cmp)]
-    #[test]
-    fn loot_at_risk_prices_cards_gold_and_the_escape_gold_shrink() {
-        let thief = CreatureUid(NonZeroU32::new(2).expect("non-zero"));
-        let mut s = CombatState::default();
-        assert_eq!(
-            loot_at_risk_hp_equiv(&s),
-            0.0,
-            "a combat with nothing stolen is loot-neutral"
-        );
-
-        s.record_swipe_steal(thief, crate::cards::CardId::Bash, false);
-        assert!(
-            (loot_at_risk_hp_equiv(&s) - LOOT_CARD_HP_EQUIV).abs() < 1e-4,
-            "one un-reclaimed steal costs exactly one card"
-        );
-        s.reclaim_swipe_on_death(thief);
-        assert_eq!(
-            loot_at_risk_hp_equiv(&s),
-            0.0,
-            "killing the thief returns the card and clears the charge"
-        );
-
-        // Stolen gold: the ThieveryPower counter is the running total taken.
-        let merc = s.spawn_enemy(MonsterKind::GremlinMerc);
-        crate::card_effects::apply_power_to_creature(&mut s, merc, PowerKind::Thievery, 20);
-        let puid = s
-            .creatures
-            .iter()
-            .find(|c| c.id == merc.0)
-            .expect("merc spawned")
-            .powers
-            .clone();
-        for u in puid {
-            if let Some(p) = s.powers.get_mut_by_id(u.0) {
-                if p.kind == PowerKind::Thievery {
-                    p.counter = 40;
-                }
-            }
-        }
-        assert_eq!(stolen_gold_outstanding(&s), 40);
-        assert!(
-            (loot_at_risk_hp_equiv(&s) - 40.0 * LOOT_GOLD_HP_EQUIV).abs() < 1e-4,
-            "outstanding stolen gold is priced at LOOT_GOLD_HP_EQUIV each"
-        );
-        s.heist_recovered_gold = 40;
-        assert_eq!(
-            stolen_gold_outstanding(&s),
-            0,
-            "a HeistPower refund of the same size settles the ledger"
-        );
-        assert_eq!(loot_at_risk_hp_equiv(&s), 0.0);
-
-        // Escape shrinks the combat gold reward proportionally.
-        s.escaped_creatures = 1;
-        let one_of_one = loot_at_risk_hp_equiv(&s);
-        assert!(
-            (one_of_one - LOOT_ESCAPE_GOLD_BASE * LOOT_GOLD_HP_EQUIV).abs() < 1e-4,
-            "the only monster fleeing forfeits the whole gold reward"
-        );
-        let _ = s.spawn_enemy(MonsterKind::SneakyGremlin);
-        assert!(
-            loot_at_risk_hp_equiv(&s) < one_of_one,
-            "one of two fleeing forfeits only half the reward"
-        );
-    }
-
     #[test]
     fn legal_actions_only_end_turn_outside_play_phase() {
         let s = CombatState::default();
@@ -21628,17 +17840,6 @@ mod tests {
         assert!(
             !ids(&state).contains(&CardId::BelieveInYou),
             "AnyAlly card must be unplayable with no living ally (solo)"
-        );
-
-        // Summon a living ally → the card becomes playable.
-        state.allies.push(PlayerCombatState {
-            current_hp: 10,
-            max_hp: 10,
-            ..PlayerCombatState::default()
-        });
-        assert!(
-            ids(&state).contains(&CardId::BelieveInYou),
-            "AnyAlly card is playable once a living ally exists"
         );
     }
 
@@ -22529,62 +18730,6 @@ mod tests {
         assert_eq!(s.player.discard.as_slice(), &[pick]);
     }
 
-    /// Bead `sts2-rs-09x5n`: if the chosen draw-pile card was previously
-    /// PINNED (e.g. a Headbutt/ThinkingAhead top-pin later picked by
-    /// SecretTechnique/Stratagem's `AddFromDrawByType`), the resolver must
-    /// clear the stale pin — otherwise a later `pop_next_card` sees a
-    /// non-empty `pinned_top` and wrongly short-circuits to a deterministic
-    /// pop for what is now a plain heterogeneous middle, silently
-    /// suppressing a chance node.
-    #[test]
-    fn resolve_add_from_draw_by_type_unpins_stale_pin_and_keeps_chance_node() {
-        let u1 = CardUid::new(11).expect("non-zero");
-        let u2 = CardUid::new(22).expect("non-zero");
-        let u3 = CardUid::new(33).expect("non-zero");
-        let mut s = CombatState::default();
-        s.player.deferred_draw_order = true;
-        // u2 sits physically on top, previously pinned there.
-        s.player.draw.extend([u2, u1, u3]);
-        cards::pin_top(&mut s.player, u2);
-
-        let mk_opt = |uid| ChoiceOption {
-            card_id: cards::CardId::StrikeIronclad,
-            upgraded: false,
-            card_uid: Some(uid),
-            source_pile: Some(cards::PileKind::Draw),
-        };
-        s.pending_choice = Some(PendingChoice {
-            kind: ChoiceKind::AddFromDrawByType,
-            options: vec![mk_opt(u2)],
-            min_select: 1,
-            max_select: 1,
-            can_skip: false,
-            post_effect: None,
-            picked: SmallVec::new(),
-        });
-        let mut sel: SmallVec<[u8; 4]> = SmallVec::new();
-        sel.push(0); // pick u2, the pinned card
-        let res = apply(&mut s, Action::ResolveChoice { selection: sel });
-
-        assert_eq!(res, StepResult::Advanced);
-        assert!(s.player.hand.contains(&u2), "u2 moved to hand");
-        assert!(
-            s.player.pinned_top.is_empty(),
-            "the picked card's stale pin must not survive it leaving the draw pile"
-        );
-        // u1, u3 remain: a >=2-card unknown middle. `pop_next_card` must
-        // still consume RNG for it — no stale pin may suppress the chance
-        // node for a draw the player genuinely does not know the order of.
-        let mut rng = crate::dotnet_rng::Rng::new(9);
-        let before = rng.counter();
-        let _ = cards::pop_next_card(&mut s.player, &mut rng);
-        assert_eq!(
-            rng.counter(),
-            before + 1,
-            "no stale pin should suppress the next draw's chance node"
-        );
-    }
-
     /// With 10 cards already in hand the picked card goes to the discard
     /// pile, as C# `CardPileCmd.Add(card, Hand)` does when the hand is full
     /// (`CardPileCmd.cs:485-489`). The hand can be full here for Droplet of
@@ -22622,64 +18767,6 @@ mod tests {
         assert_eq!(s.player.hand.to_vec(), hand, "a full hand takes no card");
         assert_eq!(s.player.discard.to_vec(), vec![u2]);
         assert_eq!(s.player.draw.to_vec(), vec![u1]);
-    }
-
-    /// Final-branch-review finding (bead `sts2-rs-ztl78`): `ForegoneConclusion`
-    /// (Regent) picks cards from the draw pile by (rarity, id) sort — not by
-    /// physical position — so it can legitimately pick the card currently
-    /// sitting at `pinned_top` (set by Headbutt/CosmicIndifference/the
-    /// round-1 Innate move-to-top/ShiningStrike/Nostalgia). The resolver's
-    /// raw `draw.remove(pos)` must clear that stale pin, or a later
-    /// `pop_next_card` sees a non-empty `pinned_top` and wrongly
-    /// short-circuits to a deterministic zero-RNG pop for what is now a
-    /// plain heterogeneous middle, silently suppressing a chance node.
-    #[test]
-    fn resolve_foregone_conclusion_from_draw_unpins_stale_pin_and_keeps_chance_node() {
-        let u1 = CardUid::new(11).expect("non-zero");
-        let u2 = CardUid::new(22).expect("non-zero");
-        let u3 = CardUid::new(33).expect("non-zero");
-        let mut s = CombatState::default();
-        s.player.deferred_draw_order = true;
-        // u2 sits physically on top, previously pinned there.
-        s.player.draw.extend([u2, u1, u3]);
-        cards::pin_top(&mut s.player, u2);
-
-        let mk_opt = |uid| ChoiceOption {
-            card_id: cards::CardId::StrikeIronclad,
-            upgraded: false,
-            card_uid: Some(uid),
-            source_pile: Some(cards::PileKind::Draw),
-        };
-        s.pending_choice = Some(PendingChoice {
-            kind: ChoiceKind::ForegoneConclusionFromDraw,
-            options: vec![mk_opt(u2)],
-            min_select: 1,
-            max_select: 1,
-            can_skip: false,
-            post_effect: None,
-            picked: SmallVec::new(),
-        });
-        let mut sel: SmallVec<[u8; 4]> = SmallVec::new();
-        sel.push(0); // pick u2, the pinned card
-        let res = apply(&mut s, Action::ResolveChoice { selection: sel });
-
-        assert_eq!(res, StepResult::Advanced);
-        assert!(s.player.hand.contains(&u2), "u2 moved to hand");
-        assert!(
-            s.player.pinned_top.is_empty(),
-            "ForegoneConclusion's resolver must not leave a stale pin on the picked card"
-        );
-        // u1, u3 remain: a >=2-card unknown middle. `pop_next_card` must
-        // still consume RNG for it — no stale pin may suppress the chance
-        // node for a draw the player genuinely does not know the order of.
-        let mut rng = crate::dotnet_rng::Rng::new(9);
-        let before = rng.counter();
-        let _ = cards::pop_next_card(&mut s.player, &mut rng);
-        assert_eq!(
-            rng.counter(),
-            before + 1,
-            "no stale pin should suppress the next draw's chance node"
-        );
     }
 
     /// Rollout-style: an MCTS-style step loop that plays a card setting
@@ -23675,117 +19762,6 @@ mod tests {
         );
     }
 
-    // ---- exhaust-from-draw-top under BeliefDraw (GH #785) ------------
-
-    /// A deferred-order pile of three test cards (uids 1..=3, canonical
-    /// uid order, unpinned).
-    fn deferred_exhaust_state() -> (CombatState, [CardUid; 3]) {
-        let mut state = CombatState::default();
-        // A living player: an exhaust doesn't begin once the combat is ending
-        // (`exhaust_may_begin`), and a dead player is ending.
-        state.player.current_hp = 80;
-        let a = push_draw_test_card(&mut state);
-        let b = push_draw_test_card(&mut state);
-        let c = push_draw_test_card(&mut state);
-        state.player.deferred_draw_order = true;
-        (state, [a, b, c])
-    }
-
-    #[test]
-    fn exhaust_from_draw_top_over_unknown_middle_is_a_chance_event() {
-        let mut exhausted = std::collections::BTreeSet::new();
-        for seed in 0..64i32 {
-            let (mut state, uids) = deferred_exhaust_state();
-            state.run_rng.shuffle = crate::dotnet_rng::Rng::new(seed);
-            let before = state.run_rng.shuffle.counter();
-            state.exhaust_from_draw_pile(1);
-            assert_eq!(state.run_rng.shuffle.counter(), before + 1, "seed {seed}");
-            assert_eq!(state.player.exhaust.len(), 1);
-            assert!(uids.contains(&state.player.exhaust[0]));
-            exhausted.insert(state.player.exhaust[0].get());
-        }
-        assert_eq!(
-            exhausted,
-            std::collections::BTreeSet::from([1, 2, 3]),
-            "every card of the unknown middle must be reachable, not just the lowest uid"
-        );
-    }
-
-    /// A pinned top is exhausted deterministically, and — the old raw
-    /// `draw.remove(0)` never did this — its pin is cleared, so the next
-    /// draw from the still-mixed middle remains a chance event.
-    #[test]
-    fn exhaust_from_draw_top_of_a_pinned_card_reads_no_rng_and_clears_the_pin() {
-        let (mut state, [a, b, c]) = deferred_exhaust_state();
-        state.player.draw = [c, a, b].into_iter().collect();
-        crate::cards::pin_top(&mut state.player, c);
-        let before = state.run_rng.shuffle.counter();
-        state.exhaust_from_draw_pile(1);
-        assert_eq!(state.player.exhaust.as_slice(), &[c]);
-        assert_eq!(state.run_rng.shuffle.counter(), before);
-        assert!(
-            state.player.pinned_top.is_empty(),
-            "the exhausted card's pin"
-        );
-        let _ = crate::cards::pop_next_card(&mut state.player, &mut state.run_rng.shuffle);
-        assert_eq!(state.run_rng.shuffle.counter(), before + 1);
-    }
-
-    /// ToastyMittens round 1: "the first non-Innate card from the top".
-    /// Under BeliefDraw it is a uniformly random non-Innate card of the
-    /// unknown middle — never an Innate one, and never fixed by uid order.
-    #[test]
-    fn toasty_mittens_skip_innate_pick_is_a_chance_event_over_non_innate_cards() {
-        let mut exhausted = std::collections::BTreeSet::new();
-        for seed in 0..64i32 {
-            let (mut state, [a, _, _]) = deferred_exhaust_state();
-            state.cards[a.get() as usize - 1].keyword_override =
-                Some(crate::cards::KeywordOverride::INNATE);
-            state.run_rng.shuffle = crate::dotnet_rng::Rng::new(seed);
-            let before = state.run_rng.shuffle.counter();
-            state.exhaust_top_from_draw_skipping_innate(true);
-            assert_eq!(state.run_rng.shuffle.counter(), before + 1, "seed {seed}");
-            assert_ne!(
-                state.player.exhaust[0], a,
-                "seed {seed}: never the Innate card"
-            );
-            exhausted.insert(state.player.exhaust[0].get());
-        }
-        assert_eq!(exhausted, std::collections::BTreeSet::from([2, 3]));
-
-        // A single non-Innate card is forced: no RNG read.
-        let (mut state, [a, b, c]) = deferred_exhaust_state();
-        for u in [a, c] {
-            state.cards[u.get() as usize - 1].keyword_override =
-                Some(crate::cards::KeywordOverride::INNATE);
-        }
-        let before = state.run_rng.shuffle.counter();
-        state.exhaust_top_from_draw_skipping_innate(true);
-        assert_eq!(state.player.exhaust.as_slice(), &[b]);
-        assert_eq!(state.run_rng.shuffle.counter(), before);
-    }
-
-    /// Clairvoyant mode is unchanged: the first non-Innate card in physical
-    /// order (falling back to the top), with no RNG read.
-    #[test]
-    fn toasty_mittens_skip_innate_pick_is_unchanged_in_clairvoyant_mode() {
-        let (mut state, [a, b, c]) = deferred_exhaust_state();
-        state.player.deferred_draw_order = false;
-        state.player.draw = [c, a, b].into_iter().collect();
-        state.cards[c.get() as usize - 1].keyword_override =
-            Some(crate::cards::KeywordOverride::INNATE);
-        let fp_before = state.run_rng.combat_counter_fingerprint();
-        state.exhaust_top_from_draw_skipping_innate(true);
-        assert_eq!(state.player.exhaust.as_slice(), &[a]);
-        assert_eq!(state.player.draw.as_slice(), &[c, b]);
-        // Every remaining card Innate: falls back to the physical top.
-        state.cards[b.get() as usize - 1].keyword_override =
-            Some(crate::cards::KeywordOverride::INNATE);
-        state.exhaust_top_from_draw_skipping_innate(true);
-        assert_eq!(state.player.exhaust.as_slice(), &[a, c]);
-        assert_eq!(state.run_rng.combat_counter_fingerprint(), fp_before);
-    }
-
     // ------------------------------------------------------------------
     // Bead `sts2-rs-6ynt.6.11`: per-instance `counter` + `applier` on Power.
     // ------------------------------------------------------------------
@@ -23802,53 +19778,6 @@ mod tests {
         assert_eq!(p.amount, 3);
         assert_eq!(p.counter, 0, "default counter is zero");
         assert!(p.applier.is_none(), "default applier is None");
-    }
-
-    /// Hashing includes `counter`: two Powers differing only in `counter`
-    /// hash to distinct fingerprints. Mirrors the precedent set by
-    /// `Relic::counter` (bead `sts2-rs-3nis`) where the per-instance scratch
-    /// is canonical state.
-    #[test]
-    fn power_hash_distinguishes_counter() {
-        let mut a = CombatState::default();
-        let mut b = CombatState::default();
-        let pid = NonZeroU32::new(1).expect("non-zero");
-        let mut pa = Power::new(pid, PowerKind::Strength, 2);
-        let mut pb = Power::new(pid, PowerKind::Strength, 2);
-        pa.counter = 0;
-        pb.counter = 5;
-        a.powers.push(pa);
-        b.powers.push(pb);
-        a.player.powers.push(crate::PowerUid(pid));
-        b.player.powers.push(crate::PowerUid(pid));
-        assert_ne!(
-            crate::hashing::state_hash(&a),
-            crate::hashing::state_hash(&b),
-            "counter must participate in canonical hash"
-        );
-    }
-
-    /// Hashing includes `applier`: two Powers differing only in `applier`
-    /// hash to distinct fingerprints (Grapple-style applier-gated listeners
-    /// observe the field).
-    #[test]
-    fn power_hash_distinguishes_applier() {
-        let mut a = CombatState::default();
-        let mut b = CombatState::default();
-        let pid = NonZeroU32::new(1).expect("non-zero");
-        let mut pa = Power::new(pid, PowerKind::Vulnerable, 2);
-        let mut pb = Power::new(pid, PowerKind::Vulnerable, 2);
-        pa.applier = None;
-        pb.applier = Some(CreatureUid::new(42).expect("non-zero"));
-        a.powers.push(pa);
-        b.powers.push(pb);
-        a.player.powers.push(crate::PowerUid(pid));
-        b.player.powers.push(crate::PowerUid(pid));
-        assert_ne!(
-            crate::hashing::state_hash(&a),
-            crate::hashing::state_hash(&b),
-            "applier must participate in canonical hash"
-        );
     }
 
     /// Stack policy: when `apply_power_to_creature` stacks a second
@@ -24439,133 +20368,6 @@ mod tests {
         assert!(
             state.pending_choice.is_none(),
             "no select may surface once combat is ending (C# IsEnding guard)"
-        );
-    }
-
-    /// Bead `sts2-rs-ldd1c`: enemy `Slippery` stacks raise
-    /// `time_to_lethal_estimate` because each stack caps one player
-    /// hit at 1 damage. The estimate must exceed the no-Slippery
-    /// baseline whenever the player's average per-hit damage > 1.
-    #[test]
-    fn time_to_lethal_estimate_penalizes_enemy_slippery() {
-        use crate::cards::{Card, CardId, CardType, TargetType};
-        let mk_strike = |uid_raw: u32| Card {
-            uid: CardUid::new(uid_raw).expect("non-zero"),
-            card_id: CardId::StrikeIronclad,
-            cost: crate::CardEnergyCost::new(1),
-            card_type: CardType::Attack,
-            target_type: TargetType::Enemy,
-            upgraded: false,
-            base_damage: 6,
-            base_block: 0,
-            ..Card::pod_defaults()
-        };
-        let build = |slippery_stacks: i32| -> CombatState {
-            let mut state = CombatState::default();
-            let enemy_uid = state.spawn_enemy(MonsterKind::Mawler);
-            let enemy = state
-                .creatures
-                .iter_mut()
-                .find(|c| c.id == enemy_uid.0)
-                .expect("spawned");
-            enemy.current_hp = 60;
-            enemy.max_hp = 60;
-            if slippery_stacks > 0 {
-                let puid = PowerUid::new(101).expect("non-zero");
-                state.powers.push(Power {
-                    id: puid.0,
-                    kind: PowerKind::Slippery,
-                    amount: slippery_stacks,
-                    counter: 0,
-                    applier: None,
-                    skip_next_tick: false,
-                });
-                state
-                    .creatures
-                    .iter_mut()
-                    .find(|c| c.id == enemy_uid.0)
-                    .expect("spawned")
-                    .powers
-                    .push(puid);
-            }
-            for i in 1..=3u32 {
-                state.cards.push(mk_strike(i));
-                state.player.hand.push(CardUid::new(i).expect("non-zero"));
-            }
-            state
-        };
-        let baseline = time_to_lethal_estimate(&build(0));
-        let slippery = time_to_lethal_estimate(&build(2));
-        assert!(
-            slippery > baseline,
-            "Slippery must raise time_to_lethal: baseline={baseline}, slippery={slippery}"
-        );
-        // 3 Strikes × 6 = 18 raw potential; 2 Slippery × (6-1) = 10 loss → 8.
-        assert!(
-            (slippery - 60.0_f32 / 8.0).abs() < 0.01,
-            "expected t2l ≈ 7.5 with 2 Slippery, got {slippery}"
-        );
-        assert!(
-            (baseline - 60.0_f32 / 18.0).abs() < 0.01,
-            "expected baseline t2l ≈ 3.33, got {baseline}"
-        );
-    }
-
-    /// Bead `sts2-rs-ldd1c`: when `slippery_total >= attack_count`,
-    /// the Slippery cap saturates at `attack_count` hits — extra
-    /// stacks beyond the hand's attack count don't grow the penalty
-    /// further (effective potential floors at `attack_count` damage).
-    #[test]
-    fn time_to_lethal_estimate_slippery_saturates_at_attack_count() {
-        use crate::cards::{Card, CardId, CardType, TargetType};
-        let mk_strike = |uid_raw: u32| Card {
-            uid: CardUid::new(uid_raw).expect("non-zero"),
-            card_id: CardId::StrikeIronclad,
-            cost: crate::CardEnergyCost::new(1),
-            card_type: CardType::Attack,
-            target_type: TargetType::Enemy,
-            upgraded: false,
-            base_damage: 6,
-            base_block: 0,
-            ..Card::pod_defaults()
-        };
-        let build_with = |stacks: i32| -> CombatState {
-            let mut state = CombatState::default();
-            let enemy_uid = state.spawn_enemy(MonsterKind::Mawler);
-            let enemy = state
-                .creatures
-                .iter_mut()
-                .find(|c| c.id == enemy_uid.0)
-                .expect("spawned");
-            enemy.current_hp = 60;
-            enemy.max_hp = 60;
-            let puid = PowerUid::new(101).expect("non-zero");
-            state.powers.push(Power {
-                id: puid.0,
-                kind: PowerKind::Slippery,
-                amount: stacks,
-                counter: 0,
-                applier: None,
-                skip_next_tick: false,
-            });
-            state
-                .creatures
-                .iter_mut()
-                .find(|c| c.id == enemy_uid.0)
-                .expect("spawned")
-                .powers
-                .push(puid);
-            for i in 1..=3u32 {
-                state.cards.push(mk_strike(i));
-                state.player.hand.push(CardUid::new(i).expect("non-zero"));
-            }
-            state
-        };
-        let cap_at_three = time_to_lethal_estimate(&build_with(3));
-        let over_cap = time_to_lethal_estimate(&build_with(9));
-        assert!(
-            (cap_at_three - over_cap).abs() < 0.01,
-            "Slippery should saturate at attack_count; got cap={cap_at_three}, over={over_cap}"
         );
     }
 

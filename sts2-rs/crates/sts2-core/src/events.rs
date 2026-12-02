@@ -30,7 +30,7 @@
 /// framework + the two proof-of-shape events
 /// (`LostWisp` shared, `TrashHeap` shared); per-act sub-beads
 /// (`6ynt.4.2`–`6ynt.4.7`) fill the remaining ~61 entries.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, sts2env_derive::CausalHash)]
 pub enum EventId {
     /// `LostWisp` — shared event (acts 0/1/2). Choices:
     /// `claim` (gain `LOST_WISP` relic + `Decay` curse) /
@@ -774,6 +774,15 @@ impl EventOutcome {
         }
     }
 
+    #[must_use]
+    pub fn in_progress<S: Into<String>>(description: S) -> Self {
+        Self {
+            finished: false,
+            description: description.into(),
+            effects: Vec::new(),
+        }
+    }
+
     /// Builder: attach a declarative effect list to this outcome.
     /// Replaces any previously-set effects.
     #[must_use]
@@ -799,8 +808,10 @@ impl EventOutcome {
 ///
 /// Reset to [`Self::default`] on [`crate::RunState::enter_event_room`]
 /// and cleared on [`crate::RunState::exit_event_room`].
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, sts2env_derive::CausalHash)]
 pub struct MultiPageEventState {
+    /// The visual room's two creatures are reused when Punch Off becomes combat.
+    pub punch_off_max_hps: Option<[i32; 2]>,
     /// 0-based page cursor. `0` is the initial page (what
     /// `GenerateInitialOptions` would render). Each intermediate-page
     /// handler bumps this so the event's `generate_options` knows which
@@ -816,6 +827,86 @@ pub struct MultiPageEventState {
     /// card-type codes on page 1, then the two offered rider codes on
     /// page 2).
     pub scratch: Vec<i16>,
+    /// Relic Trader replacements reserved when the option page opens.
+    pub relic_trader_stock: Option<Vec<crate::relics::RelicId>>,
+    pub wongo_featured_relic: Option<crate::relics::RelicId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
+pub enum CrystalSphereTool {
+    Small,
+    Big,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
+pub enum CrystalSphereItemKind {
+    Relic,
+    Potion(crate::potions::PotionRarity),
+    CardReward(crate::card_rewards::RewardRarity),
+    Curse,
+    Gold { big: bool },
+}
+
+impl CrystalSphereItemKind {
+    #[must_use]
+    pub const fn size(self) -> (i32, i32) {
+        match self {
+            Self::Relic => (4, 4),
+            Self::Potion(crate::potions::PotionRarity::Rare)
+            | Self::CardReward(_)
+            | Self::Curse => (2, 2),
+            Self::Potion(_) => (1, 3),
+            Self::Gold { big: true } => (2, 1),
+            Self::Gold { big: false } => (1, 1),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
+pub struct CrystalSphereItem {
+    pub kind: CrystalSphereItemKind,
+    pub position: (i32, i32),
+    pub subscriptions: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
+pub struct ActiveCrystalSphere {
+    pub hidden: [[bool; 11]; 11],
+    pub item_at: [[Option<u8>; 11]; 11],
+    pub items: Vec<CrystalSphereItem>,
+    pub revealed: Vec<CrystalSphereItemKind>,
+    pub divinations: u32,
+    pub tool: CrystalSphereTool,
+    pub placed_all_items: bool,
+    pub rng: crate::dotnet_rng::Rng,
+    pub prepared_rewards: Vec<crate::Reward>,
+}
+
+impl ActiveCrystalSphere {
+    #[must_use]
+    pub fn would_clear_any(&self, tool: CrystalSphereTool, x: u8, y: u8) -> bool {
+        let (xi, yi) = (i32::from(x), i32::from(y));
+        if !(0..11).contains(&xi) || !(0..11).contains(&yi) {
+            return false;
+        }
+        match tool {
+            CrystalSphereTool::Small => self.hidden[xi as usize][yi as usize],
+            CrystalSphereTool::Big => {
+                for dx in -1..=1 {
+                    for dy in -1..=1 {
+                        let (nx, ny) = (xi + dx, yi + dy);
+                        if (0..11).contains(&nx)
+                            && (0..11).contains(&ny)
+                            && self.hidden[nx as usize][ny as usize]
+                        {
+                            return true;
+                        }
+                    }
+                }
+                false
+            }
+        }
+    }
 }
 
 // ── EventEffect ────────────────────────────────────────────────────────
@@ -931,7 +1022,7 @@ pub fn apply_event_effects(rs: &mut crate::RunState, effects: &[EventEffect]) {
 /// `BattlewornDummy.Resume` grants. Mirrors C#
 /// `BattlewornDummyEventEncounter.DummySetting`
 /// (`MegaCrit.Sts2.Core.Models.Encounters/BattlewornDummyEventEncounter.cs`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, sts2env_derive::CausalHash)]
 pub enum BattlewornDummySetting {
     /// Setting 1 (Easy) — `BattleFriendV1` (75 HP) → win grants a potion.
     Setting1,
@@ -947,7 +1038,7 @@ pub enum BattlewornDummySetting {
 /// `build_event_combat` callback maps each variant to a concrete monster
 /// roster; the `resume_event_after_combat` callback reads it back to
 /// grant the right post-victory reward.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, sts2env_derive::CausalHash)]
 pub enum EventEncounter {
     /// `BattlewornDummyEventEncounter` (BattleFriend V1/V2/V3 by setting).
     BattlewornDummy(BattlewornDummySetting),
@@ -958,6 +1049,8 @@ pub enum EventEncounter {
     /// `DenseVegetationEventEncounter` (DenseVegetation "Rest" → "Fight"):
     /// four `Wriggler`s in slots `wriggler1..4`, `StartStunned = false`.
     DenseVegetation,
+    /// `PunchOffEventEncounter` (the event's two pre-created Punch Constructs).
+    PunchOff,
 }
 
 impl EventEncounter {
@@ -1007,7 +1100,7 @@ impl EventEncounter {
 /// directly, and [`crate::run_manager::RunManager`] consumes it to drive
 /// the fight and grant the reward **only on victory** (a `BattlewornDummy`
 /// can run out of time → no reward, mirroring `RanOutOfTime`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct EventCombatRequest {
     /// Which encounter to fight.
     pub encounter: EventEncounter,

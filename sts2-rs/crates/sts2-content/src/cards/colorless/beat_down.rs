@@ -131,7 +131,10 @@ fn beat_down_run(state: &mut CombatState, cards: &[CardUid], force_exhaust: bool
         // them after the pick resolves. Bead `sts2-rs-cata-suspend`.
         if let Some(resume) = state.pending_autoplay_resume.as_mut() {
             resume.continuation = Some(sts2_core::AutoPlayLoopCont {
-                resume_fn: beat_down_resume,
+                resume_fn: sts2_core::continuation::AutoplayCallback::new(
+                    "continuation/beat_down",
+                    beat_down_resume,
+                ),
                 iters: 0,
                 uids: cards[i + 1..].iter().copied().collect(),
                 force_exhaust,
@@ -144,7 +147,7 @@ fn beat_down_run(state: &mut CombatState, cards: &[CardUid], force_exhaust: bool
 
 /// Resume entry point stored on [`sts2_core::AutoPlayLoopCont`]: play the
 /// remaining captured BeatDown discard cards. Bead `sts2-rs-cata-suspend`.
-fn beat_down_resume(state: &mut CombatState, cont: &sts2_core::AutoPlayLoopCont) {
+pub(crate) fn beat_down_resume(state: &mut CombatState, cont: &sts2_core::AutoPlayLoopCont) {
     beat_down_run(state, &cont.uids, cont.force_exhaust);
 }
 

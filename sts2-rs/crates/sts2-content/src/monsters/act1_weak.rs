@@ -60,7 +60,7 @@ fn nibbit_hiss_effect(state: &mut sts2_core::CombatState, owner: sts2_core::Crea
         state.ascension,
         state.game_version,
         sts2_core::MonsterKind::Nibbit,
-        "HISS",
+        "HISS_MOVE",
         PowerKind::Strength,
         2,
     );
@@ -86,7 +86,7 @@ fn nibbit_slice_effect(state: &mut sts2_core::CombatState, owner: sts2_core::Cre
     let amount = crate::ascension_scaling::tough_block(
         state.ascension,
         sts2_core::MonsterKind::Nibbit,
-        "SLICE",
+        "SLICE_MOVE",
         5,
     );
     sts2_core::hooks::apply_effects(
@@ -124,19 +124,19 @@ fn fuzzy_wurm_inhale_effect(state: &mut sts2_core::CombatState, owner: sts2_core
 fn slime_goop_one_effect(state: &mut sts2_core::CombatState, _owner: sts2_core::CreatureUid) {
     use sts2_core::card_effects::PileKind;
     // Co-op: every player the move targets gets these cards.
-    sts2_core::coop::each_player(state, |state| {
+    if !state.is_over {
         let _ = crate::cards::status::spawn_slimed(state, PileKind::Discard);
-    });
+    }
 }
 
 fn slime_goop_two_effect(state: &mut sts2_core::CombatState, _owner: sts2_core::CreatureUid) {
     use sts2_core::card_effects::PileKind;
     // Co-op: every player the move targets gets these cards.
-    sts2_core::coop::each_player(state, |state| {
+    if !state.is_over {
         for _ in 0..2 {
             let _ = crate::cards::status::spawn_slimed(state, PileKind::Discard);
         }
-    });
+    }
 }
 
 /// Bead `sts2-rs-rnzuw` (o1mwv C.4): ShrinkerBeetle SHRINK_MOVE applies
@@ -147,7 +147,7 @@ fn slime_goop_two_effect(state: &mut sts2_core::CombatState, _owner: sts2_core::
 /// `ShrinkPower` is `AllowNegative` and infinite at `amount < 0`
 /// (StackType `Single`): it persists at -1 and does NOT tick down, and a
 /// second application does not accumulate. The trailing
-/// `Intent::DebuffStrong` in the move is telegraph-only (`perform_intent`
+/// `Intent::Debuff` in the move is telegraph-only (`perform_intent`
 /// runs the effect_fn for non-attack intents); the application lives
 /// here. The -30% powered-attack damage effect lives in
 /// `hooks::modify_damage_multiplicative` (`PowerKind::Shrink` arm).
@@ -161,7 +161,9 @@ fn shrinker_beetle_shrink_effect(
     owner: sts2_core::CreatureUid,
 ) {
     // Co-op: each player gets their own Shrink, stamped with this beetle.
-    sts2_core::coop::each_player(state, |state| shrink_seated(state, owner));
+    if !state.is_over {
+        shrink_seated(state, owner);
+    }
 }
 
 /// [`shrinker_beetle_shrink_effect`] for the seated player alone.
@@ -201,40 +203,43 @@ fn shrink_seated(state: &mut sts2_core::CombatState, owner: sts2_core::CreatureU
     state.player.powers.push(sts2_core::PowerUid(new_id));
 }
 
-/// `ShrinkerBeetle` — cycle: SHRINK → CHOMP → STOMP → CHOMP → STOMP …
+/// `ShrinkerBeetle` — cycle: SHRINKER_MOVE → CHOMP_MOVE → STOMP_MOVE → CHOMP_MOVE → STOMP_MOVE …
 pub fn create_shrinker_beetle_ai() -> MonsterAi {
     let mut s = BTreeMap::new();
     s.insert(
-        "SHRINK",
+        "SHRINKER_MOVE",
         MonsterState::Move(MoveState {
-            id: "SHRINK",
+            id: "SHRINKER_MOVE",
             effect: shrinker_beetle_shrink_effect,
-            intents: smallvec![Intent::DebuffStrong],
-            follow_up: Some("CHOMP"),
+            intents: smallvec![Intent::Debuff {
+                kind: PowerKind::Shrink,
+                amount: -1
+            }],
+            follow_up: Some("CHOMP_MOVE"),
             must_perform_once: false,
         }),
     );
     s.insert(
-        "CHOMP",
+        "CHOMP_MOVE",
         MonsterState::Move(MoveState {
-            id: "CHOMP",
+            id: "CHOMP_MOVE",
             effect: noop_effect,
             intents: smallvec![Intent::Attack { damage: 7 }],
-            follow_up: Some("STOMP"),
+            follow_up: Some("STOMP_MOVE"),
             must_perform_once: false,
         }),
     );
     s.insert(
-        "STOMP",
+        "STOMP_MOVE",
         MonsterState::Move(MoveState {
-            id: "STOMP",
+            id: "STOMP_MOVE",
             effect: noop_effect,
             intents: smallvec![Intent::Attack { damage: 13 }],
-            follow_up: Some("CHOMP"),
+            follow_up: Some("CHOMP_MOVE"),
             must_perform_once: false,
         }),
     );
-    MonsterAi::new(s, "SHRINK")
+    MonsterAi::new(s, "SHRINKER_MOVE")
 }
 
 /// `FuzzyWurmCrawler` — FIRST_ACID_GOOP → INHALE → ACID_GOOP → FIRST_ACID_GOOP …
@@ -282,60 +287,60 @@ pub fn create_fuzzy_wurm_crawler_ai() -> MonsterAi {
     MonsterAi::new(s, "FIRST_ACID_GOOP")
 }
 
-/// `Nibbit` — BUTT(12) → SLICE(6+5blk) → HISS(Str+2) → BUTT … The
+/// `Nibbit` — BUTT_MOVE(12) → SLICE_MOVE(6+5blk) → HISS_MOVE(Str+2) → BUTT_MOVE … The
 /// `is_alone` / `is_front` flags resolve the initial state at
 /// construction time (Python uses a `ConditionalBranchState` of lambdas;
 /// our `ConditionFn` is a function pointer that cannot capture them).
 pub fn create_nibbit_ai(is_alone: bool, is_front: bool) -> MonsterAi {
     let mut s = BTreeMap::new();
     s.insert(
-        "BUTT",
+        "BUTT_MOVE",
         MonsterState::Move(MoveState {
-            id: "BUTT",
+            id: "BUTT_MOVE",
             effect: noop_effect,
             intents: smallvec![Intent::Attack { damage: 12 }],
-            follow_up: Some("SLICE"),
+            follow_up: Some("SLICE_MOVE"),
             must_perform_once: false,
         }),
     );
     s.insert(
-        "SLICE",
+        "SLICE_MOVE",
         MonsterState::Move(MoveState {
-            id: "SLICE",
+            id: "SLICE_MOVE",
             // 5 block applied in `nibbit_slice_effect` because `perform_intent`
             // dispatches only the primary attack intent (bead `sts2-rs-5i8yj`).
             effect: nibbit_slice_effect,
             // C# order (`Nibbit.cs:72`): SingleAttack + Defend. The Defend is
             // telegraph-only here; the block itself is granted by the effect.
             intents: smallvec![Intent::Attack { damage: 6 }, Intent::Defend { block: 5 }],
-            follow_up: Some("HISS"),
+            follow_up: Some("HISS_MOVE"),
             must_perform_once: false,
         }),
     );
     s.insert(
-        "HISS",
+        "HISS_MOVE",
         MonsterState::Move(MoveState {
-            id: "HISS",
+            id: "HISS_MOVE",
             effect: nibbit_hiss_effect,
             intents: smallvec![Intent::Buff {
                 kind: PowerKind::Strength,
                 amount: 2
             }],
-            follow_up: Some("BUTT"),
+            follow_up: Some("BUTT_MOVE"),
             must_perform_once: false,
         }),
     );
     let initial = if is_alone {
-        "BUTT"
+        "BUTT_MOVE"
     } else if is_front {
-        "SLICE"
+        "SLICE_MOVE"
     } else {
-        "HISS"
+        "HISS_MOVE"
     };
     MonsterAi::new(s, initial)
 }
 
-/// `LeafSlimeS` — random BUTT(3) or GOOP(slime), CannotRepeat.
+/// `LeafSlimeS` — random TACKLE_MOVE(3) or GOOP_MOVE(slime), CannotRepeat.
 pub fn create_leaf_slime_s_ai() -> MonsterAi {
     let mut s = BTreeMap::new();
     s.insert(
@@ -344,14 +349,14 @@ pub fn create_leaf_slime_s_ai() -> MonsterAi {
             id: "RANDOM",
             branches: smallvec![
                 WeightedBranch {
-                    state_id: "BUTT",
+                    state_id: "TACKLE_MOVE",
                     repeat_type: MoveRepeatType::CannotRepeat,
                     max_times: 1,
                     weight: 1.0,
                     cooldown: 0,
                 },
                 WeightedBranch {
-                    state_id: "GOOP",
+                    state_id: "GOOP_MOVE",
                     repeat_type: MoveRepeatType::CannotRepeat,
                     max_times: 1,
                     weight: 1.0,
@@ -361,9 +366,9 @@ pub fn create_leaf_slime_s_ai() -> MonsterAi {
         }),
     );
     s.insert(
-        "BUTT",
+        "TACKLE_MOVE",
         MonsterState::Move(MoveState {
-            id: "BUTT",
+            id: "TACKLE_MOVE",
             effect: noop_effect,
             intents: smallvec![Intent::Attack { damage: 3 }],
             follow_up: Some("RANDOM"),
@@ -371,9 +376,9 @@ pub fn create_leaf_slime_s_ai() -> MonsterAi {
         }),
     );
     s.insert(
-        "GOOP",
+        "GOOP_MOVE",
         MonsterState::Move(MoveState {
-            id: "GOOP",
+            id: "GOOP_MOVE",
             effect: slime_goop_one_effect,
             intents: smallvec![Intent::StatusCard],
             follow_up: Some("RANDOM"),
@@ -383,20 +388,20 @@ pub fn create_leaf_slime_s_ai() -> MonsterAi {
     MonsterAi::new(s, "RANDOM")
 }
 
-/// `TwigSlimeS` — BUTT(4) self-loop.
+/// `TwigSlimeS` — TACKLE_MOVE(4) self-loop.
 pub fn create_twig_slime_s_ai() -> MonsterAi {
     let mut s = BTreeMap::new();
     s.insert(
-        "BUTT",
+        "TACKLE_MOVE",
         MonsterState::Move(MoveState {
-            id: "BUTT",
+            id: "TACKLE_MOVE",
             effect: noop_effect,
             intents: smallvec![Intent::Attack { damage: 4 }],
-            follow_up: Some("BUTT"),
+            follow_up: Some("TACKLE_MOVE"),
             must_perform_once: false,
         }),
     );
-    MonsterAi::new(s, "BUTT")
+    MonsterAi::new(s, "TACKLE_MOVE")
 }
 
 /// `LeafSlimeM` — STICKY_SHOT(2 Slimed) ↔ CLUMP_SHOT(8).
@@ -425,7 +430,7 @@ pub fn create_leaf_slime_m_ai() -> MonsterAi {
     MonsterAi::new(s, "STICKY_SHOT")
 }
 
-/// `TwigSlimeM` — STICKY_SHOT → Random(CLUMP_SHOT[max 2] | STICKY_SHOT[CannotRepeat]).
+/// `TwigSlimeM` — STICKY_SHOT_MOVE → Random(POKEY_POUNCE_MOVE[max 2] | STICKY_SHOT_MOVE[CannotRepeat]).
 pub fn create_twig_slime_m_ai() -> MonsterAi {
     let mut s = BTreeMap::new();
     s.insert(
@@ -434,14 +439,14 @@ pub fn create_twig_slime_m_ai() -> MonsterAi {
             id: "RANDOM",
             branches: smallvec![
                 WeightedBranch {
-                    state_id: "CLUMP_SHOT",
+                    state_id: "POKEY_POUNCE_MOVE",
                     repeat_type: MoveRepeatType::CanRepeatXTimes,
                     max_times: 2,
                     weight: 1.0,
                     cooldown: 0,
                 },
                 WeightedBranch {
-                    state_id: "STICKY_SHOT",
+                    state_id: "STICKY_SHOT_MOVE",
                     repeat_type: MoveRepeatType::CannotRepeat,
                     max_times: 1,
                     weight: 1.0,
@@ -451,9 +456,9 @@ pub fn create_twig_slime_m_ai() -> MonsterAi {
         }),
     );
     s.insert(
-        "STICKY_SHOT",
+        "STICKY_SHOT_MOVE",
         MonsterState::Move(MoveState {
-            id: "STICKY_SHOT",
+            id: "STICKY_SHOT_MOVE",
             effect: slime_goop_one_effect,
             intents: smallvec![Intent::StatusCard],
             follow_up: Some("RANDOM"),
@@ -461,16 +466,16 @@ pub fn create_twig_slime_m_ai() -> MonsterAi {
         }),
     );
     s.insert(
-        "CLUMP_SHOT",
+        "POKEY_POUNCE_MOVE",
         MonsterState::Move(MoveState {
-            id: "CLUMP_SHOT",
+            id: "POKEY_POUNCE_MOVE",
             effect: noop_effect,
             intents: smallvec![Intent::Attack { damage: 11 }],
             follow_up: Some("RANDOM"),
             must_perform_once: false,
         }),
     );
-    MonsterAi::new(s, "STICKY_SHOT")
+    MonsterAi::new(s, "STICKY_SHOT_MOVE")
 }
 
 #[cfg(test)]
@@ -480,13 +485,13 @@ mod tests {
     #[test]
     fn shrinker_beetle_cycle() {
         let mut ai = create_shrinker_beetle_ai();
-        assert_eq!(ai.current_move().id, "SHRINK");
+        assert_eq!(ai.current_move().id, "SHRINKER_MOVE");
         ai.on_move_performed();
-        assert_eq!(ai.roll_move_seeded(0).id, "CHOMP");
+        assert_eq!(ai.roll_move_seeded(0).id, "CHOMP_MOVE");
         ai.on_move_performed();
-        assert_eq!(ai.roll_move_seeded(1).id, "STOMP");
+        assert_eq!(ai.roll_move_seeded(1).id, "STOMP_MOVE");
         ai.on_move_performed();
-        assert_eq!(ai.roll_move_seeded(2).id, "CHOMP");
+        assert_eq!(ai.roll_move_seeded(2).id, "CHOMP_MOVE");
     }
 
     /// Bead `sts2-rs-rnzuw` (o1mwv C.4): SHRINK applies ShrinkPower(-1) to
@@ -676,9 +681,15 @@ mod tests {
 
     #[test]
     fn nibbit_initial_state_resolves() {
-        assert_eq!(create_nibbit_ai(true, false).current_move().id, "BUTT");
-        assert_eq!(create_nibbit_ai(false, true).current_move().id, "SLICE");
-        assert_eq!(create_nibbit_ai(false, false).current_move().id, "HISS");
+        assert_eq!(create_nibbit_ai(true, false).current_move().id, "BUTT_MOVE");
+        assert_eq!(
+            create_nibbit_ai(false, true).current_move().id,
+            "SLICE_MOVE"
+        );
+        assert_eq!(
+            create_nibbit_ai(false, false).current_move().id,
+            "HISS_MOVE"
+        );
     }
 
     #[test]
@@ -700,7 +711,7 @@ mod tests {
     fn twig_slime_s_self_loop() {
         let mut ai = create_twig_slime_s_ai();
         for seed in 0..10 {
-            assert_eq!(ai.current_move().id, "BUTT");
+            assert_eq!(ai.current_move().id, "TACKLE_MOVE");
             ai.on_move_performed();
             ai.roll_move_seeded(seed);
         }
@@ -729,14 +740,17 @@ mod tests {
         for seed in 0..300 {
             ai.on_move_performed();
             let m = ai.roll_move_seeded(seed);
-            if m.id == "CLUMP_SHOT" {
+            if m.id == "POKEY_POUNCE_MOVE" {
                 clump_run += 1;
                 assert!(clump_run <= 2, "3 CLUMP_SHOTs in a row at seed {seed}");
             } else {
                 clump_run = 0;
             }
-            if m.id == "STICKY_SHOT" {
-                assert_ne!(last, "STICKY_SHOT", "STICKY_SHOT repeated at seed {seed}");
+            if m.id == "STICKY_SHOT_MOVE" {
+                assert_ne!(
+                    last, "STICKY_SHOT_MOVE",
+                    "STICKY_SHOT repeated at seed {seed}"
+                );
             }
             last = m.id;
         }

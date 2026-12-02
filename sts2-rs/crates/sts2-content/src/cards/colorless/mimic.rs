@@ -4,15 +4,8 @@ use super::prelude::*;
 /// Mimic. Cost 1, AnyAlly, Exhaust (upgrade drops Exhaust). C# `Mimic.cs`:
 /// the player gains block equal to the target teammate's block
 /// (`CalculatedBlock = 0 + 1 * target.Block`). Unplayable without one.
-pub(crate) fn play_mimic(state: &mut CombatState, _t: Option<CreatureUid>) -> EffectResult {
-    // C# `CreatureCmd.GainBlock(Owner.Creature, CalculatedBlock(target),
-    // Move, cardPlay)` with `CalculatedBlock = 0 + 1 * target.Block`: the
-    // player gains block equal to the teammate's, through the player's own
-    // Dexterity / Frail.
-    if let Some(ally) = state.any_ally_card_target() {
-        let base = state.allies[usize::from(ally)].block;
-        gain_block_player(state, base);
-    }
+pub(crate) fn play_mimic(_state: &mut CombatState, _t: Option<CreatureUid>) -> EffectResult {
+    // AnyAlly — unplayable in solo.
     EffectResult::Resolved
 }
 

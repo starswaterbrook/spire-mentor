@@ -39,7 +39,7 @@ pub const DEFAULT_ACT_NUM_ROOMS: i32 = 15;
 /// startup. The `events_visited` counter is per-run mutable state and
 /// is the only non-`Copy` field; a fresh `ActConfig` from
 /// [`act_1`] / [`act_2`] / [`act_3`] starts at 0.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct ActConfig {
     /// 1-indexed act number (1 = Exordium, 2 = Hive, 3 = Glory).
     /// Python's `ACT_0/1/2.act_index` is 0-indexed; the +1 happens

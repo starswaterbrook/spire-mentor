@@ -139,49 +139,10 @@ pub fn combat_pool(pool: Pool, version: GameVersion, multiplayer: bool) -> Vec<C
         .collect()
 }
 
-/// Whether `state`'s fight has more than one player (C# `Players.Count > 1`,
-/// `CardFactory.FilterForPlayerCount`): a dead teammate still counts.
+/// Whether `state`'s fight has more than one player. Solo engine: always `false`.
 #[must_use]
-pub fn is_multiplayer(state: &sts2_core::CombatState) -> bool {
-    !state.allies.is_empty()
-}
-
-/// [`combat_pool`] for a fight with teammates, cached per pool, build and
-/// unlock set (a co-op fight generates cards as often as a solo one; the
-/// single-player pools are cached the same way).
-#[must_use]
-pub fn coop_combat_pool(pool: Pool, version: GameVersion) -> &'static [CardSpec] {
-    use std::collections::BTreeMap;
-    use std::sync::RwLock;
-
-    type Cache = RwLock<Option<(u64, BTreeMap<(u8, bool), &'static [CardSpec]>)>>;
-    static CACHE: Cache = RwLock::new(None);
-
-    let generation = crate::unlocks::locked_generation();
-    let key = (
-        match pool {
-            Pool::Character(c) => c as u8,
-            Pool::Colorless => u8::MAX,
-        },
-        super::v0111::is_v0111(version),
-    );
-    if let Some((gen, map)) = CACHE.read().expect("pool cache poisoned").as_ref() {
-        if *gen == generation {
-            if let Some(slice) = map.get(&key) {
-                return slice;
-            }
-        }
-    }
-    let leaked: &'static [CardSpec] =
-        Box::leak(combat_pool(pool, version, true).into_boxed_slice());
-    let mut guard = CACHE.write().expect("pool cache poisoned");
-    match guard.as_mut() {
-        Some((gen, map)) if *gen == generation => {
-            map.insert(key, leaked);
-        }
-        _ => *guard = Some((generation, BTreeMap::from([(key, leaked)]))),
-    }
-    leaked
+pub const fn is_multiplayer(_state: &sts2_core::CombatState) -> bool {
+    false
 }
 
 #[cfg(test)]

@@ -26,6 +26,7 @@ fn registry() -> &'static RwLock<BTreeMap<PotionKind, PotionEffectFn>> {
 
 /// Register a single handler. Overwrites any previous entry.
 pub fn register(kind: PotionKind, handler: PotionEffectFn) {
+    let _catalog_write = crate::causal::catalog_write();
     registry()
         .write()
         .expect("potion dispatch registry poisoned")
@@ -34,6 +35,7 @@ pub fn register(kind: PotionKind, handler: PotionEffectFn) {
 
 /// Register many handlers in one go.
 pub fn register_many(entries: &[(PotionKind, PotionEffectFn)]) {
+    let _catalog_write = crate::causal::catalog_write();
     let mut guard = registry()
         .write()
         .expect("potion dispatch registry poisoned");
@@ -57,13 +59,6 @@ pub fn lookup(kind: PotionKind) -> Option<PotionEffectFn> {
 pub fn dispatch(state: &mut CombatState, kind: PotionKind, target: Option<u8>) -> EffectResult {
     // Event log (C# `PotionUsedEntry`), recorded before the effect so whatever
     // the potion deals or applies follows it.
-    crate::event_log::record(
-        state,
-        crate::event_log::EventLogEntry::PotionUsed {
-            potion: kind,
-            target,
-        },
-    );
     match lookup(kind) {
         Some(f) => f(state, target),
         None => EffectResult::NotImplemented,
@@ -99,6 +94,7 @@ fn target_types() -> &'static RwLock<BTreeMap<PotionKind, PotionTargetType>> {
 
 /// Register many `PotionKind → PotionTargetType` entries (content-side).
 pub fn register_many_target_types(entries: &[(PotionKind, PotionTargetType)]) {
+    let _catalog_write = crate::causal::catalog_write();
     let mut guard = target_types()
         .write()
         .expect("potion target-type registry poisoned");

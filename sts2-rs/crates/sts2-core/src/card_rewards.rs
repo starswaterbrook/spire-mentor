@@ -41,7 +41,9 @@ use rand_xoshiro::Xoshiro256PlusPlus;
 /// `content → core`. Downstream sites that pair a rarity with a
 /// concrete card (lives in `sts2-content`) can convert via
 /// `From<RewardRarity> for CardRarity`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, sts2env_derive::CausalHash,
+)]
 pub enum RewardRarity {
     /// `CardRarity.COMMON` — base-tier reward card.
     Common,
@@ -148,7 +150,7 @@ const SCARCITY_CARD_UPGRADE_ODD_SCALING: f64 = 0.125;
 /// Custom `PartialEq` / `Eq` on bit patterns: the odds are built from
 /// named constants only (no NaN reachable), so bitwise comparison is
 /// total and lets the containing `RunState` keep its derived `Eq`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, sts2env_derive::CausalHash)]
 struct RarityOdds {
     common: f32,
     uncommon: f32,
@@ -172,7 +174,7 @@ impl Eq for RarityOdds {}
 /// non-boss rolls. Rare rolls reset it to [`BASE_RARITY_OFFSET`];
 /// non-rare rolls increment by `rarity_growth` capped at
 /// [`MAX_RARITY_OFFSET`]. Boss rolls bypass the offset entirely.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, sts2env_derive::CausalHash)]
 pub struct CardRarityOdds {
     /// Ascension level (gates the scarcity branch). Identity at the
     /// current pin; honored here for parity once ascension scaling
@@ -589,7 +591,7 @@ pub const POTION_REWARD_SWING: f32 = 0.10;
 /// lets the containing `RunState` keep its derived `Eq`.
 ///
 /// Bead `sts2-rs-vk9av`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, sts2env_derive::CausalHash)]
 pub struct PotionRewardOdds {
     /// Live drop probability (excluding elite bonus). Starts at
     /// [`POTION_REWARD_INITIAL_VALUE`].

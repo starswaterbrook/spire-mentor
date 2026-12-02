@@ -25,6 +25,7 @@
 /// by this enum.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[allow(non_camel_case_types)]
+#[derive(sts2env_derive::CausalHash)]
 pub enum RelicId {
     /// `RelicId.BURNING_BLOOD` in Python.
     BurningBlood,

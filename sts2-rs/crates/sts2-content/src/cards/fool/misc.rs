@@ -55,11 +55,8 @@ pub(crate) fn play_self_deprecate(
     _t: Option<CreatureUid>,
 ) -> EffectResult {
     // Read before the seats move: the played card stays with its owner.
-    let joy = var(state, 2, 3);
+    let _joy = var(state, 2, 3);
     generate_into_hand(state, CardId::Sadness, 1);
-    sts2_core::coop::each_other_player(state, |state| {
-        generate_into_hand(state, CardId::Joy, joy);
-    });
     EffectResult::Resolved
 }
 

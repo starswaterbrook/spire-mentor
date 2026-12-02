@@ -441,7 +441,10 @@ fn imbued_run(state: &mut CombatState, imbued: &[CardUid]) {
             // (`park_auto_play_finish`), so the top slot is free for ours.
             debug_assert!(resume.continuation.is_none());
             resume.continuation = Some(crate::AutoPlayLoopCont {
-                resume_fn: imbued_resume,
+                resume_fn: crate::continuation::AutoplayCallback::new(
+                    "continuation/imbued",
+                    imbued_resume,
+                ),
                 iters: 0,
                 uids: imbued[i + 1..].iter().copied().collect(),
                 force_exhaust: false,
@@ -454,7 +457,7 @@ fn imbued_run(state: &mut CombatState, imbued: &[CardUid]) {
 
 /// Resume entry point stored on [`crate::AutoPlayLoopCont`]: play the Imbued
 /// cards not yet played.
-fn imbued_resume(state: &mut CombatState, cont: &crate::AutoPlayLoopCont) {
+pub(crate) fn imbued_resume(state: &mut CombatState, cont: &crate::AutoPlayLoopCont) {
     imbued_run(state, &cont.uids);
 }
 
@@ -471,18 +474,7 @@ fn imbued_play_one(state: &mut CombatState, uid: CardUid) {
         }
         return;
     };
-    if state.player.deferred_draw_order {
-        // GH #785: under BeliefDraw the auto-play below pops the top
-        // through `cards::pop_top_card`, which only takes a KNOWN card
-        // deterministically. The Imbued card is known, so move it to the
-        // physical top and PIN it there (it is then popped with no RNG
-        // read). A swap would drop whatever sat at `draw[0]` (a pinned
-        // card, or the head of the sorted unknown middle) into the
-        // middle of the pile and break the pile's segment layout.
-        state.player.draw.remove(pos);
-        state.player.draw.insert(0, uid);
-        crate::cards::pin_top(&mut state.player, uid);
-    } else if pos != 0 {
+    if pos != 0 {
         // C# `CardCmd.AutoPlay(card)` plays the card where it sits and
         // leaves the rest of the pile in order, so lift it to the top
         // (remove + insert) rather than swapping, which dropped the old
@@ -1742,49 +1734,6 @@ mod tests {
         assert!(
             state.player.discard.contains(&uid(1)),
             "it lands in discard"
-        );
-    }
-
-    /// GH #785: under BeliefDraw the auto-play pops the top through
-    /// `cards::pop_top_card`, which samples an UNKNOWN top. The Imbued card
-    /// is known, so it must be pinned on top first: the auto-play then takes
-    /// exactly it, reads no RNG, and leaves the sorted middle intact.
-    #[test]
-    fn imbued_auto_play_under_belief_draw_takes_the_imbued_card_without_rng() {
-        let mut state = state_with_one_enchanted_card(EnchantmentId::Imbued, 1);
-        state.player.hand.clear();
-        // Two plain cards (uids 2, 3) join the pile.
-        for n in 2..=3 {
-            state.cards.push(Card {
-                uid: uid(n),
-                card_id: CardId::DefendIronclad,
-                cost: crate::CardEnergyCost::new(1),
-                card_type: CardType::Skill,
-                target_type: TargetType::Self_,
-                ..Card::pod_defaults()
-            });
-        }
-        // Move the enchantment from uid 1 to uid 3, so the Imbued card is the
-        // HIGHEST uid of the canonical pile: taking the lowest-uid stand-in
-        // (`draw[0]`) would play the wrong card.
-        let imbued = state.cards[0].enchantments;
-        state.cards[0].enchantments = crate::cards::CardEnchantments::new();
-        state.cards[2].enchantments = imbued;
-        state.player.draw = [uid(1), uid(2), uid(3)].into_iter().collect();
-        state.player.deferred_draw_order = true;
-
-        let before = state.run_rng.shuffle.counter();
-        dispatch_after_player_turn_start(&mut state);
-        assert!(
-            !state.player.draw.contains(&uid(3)),
-            "the Imbued card (not the lowest-uid stand-in) was auto-played"
-        );
-        assert_eq!(state.player.draw.as_slice(), &[uid(1), uid(2)]);
-        assert!(state.player.pinned_top.is_empty(), "its pin was consumed");
-        assert_eq!(
-            state.run_rng.shuffle.counter(),
-            before,
-            "a known card on top is popped with no RNG read"
         );
     }
 }

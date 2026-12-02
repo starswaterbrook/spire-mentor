@@ -39,7 +39,7 @@ use crate::dotnet_rng::Rng;
 /// declaration order (`Hive.cs:24-28`, `Glory.cs:23-27`,
 /// `Overgrowth.cs:26`) plus the shared subset `[Darv]`
 /// (`SharedAncients`). Bead `sts2-rs-40ikw` (task #19, boss relics).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, sts2env_derive::CausalHash)]
 pub enum AncientId {
     Neow,
     Orobas,
@@ -275,7 +275,7 @@ enum RoomKind {
 
 /// Generated rooms for one act, in C# draw order. `boss_id` is the canonical
 /// `UPPER_SNAKE` encounter id selected by `up_front.NextItem(AllBossEncounters)`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct GeneratedActRooms {
     /// `normalEncounters` in draw order (weak block first, then regular).
     pub normal_encounters: Vec<&'static str>,
@@ -644,6 +644,7 @@ fn add_without_repeating_tags(
     rng: &mut Rng,
     version: crate::GameVersion,
 ) {
+    let before = rng.counter();
     let picked = {
         let last_id = last.map(|l| l.id);
         let pred = |e: &GenEnc| match last {
@@ -654,6 +655,14 @@ fn add_without_repeating_tags(
             .or_else(|| bag.grab_and_remove(rng, None))
     };
     if let Some(e) = picked {
+        if crate::dotnet_rng::rng_trace_enabled() {
+            eprintln!(
+                "ROOM_PICK before={before} after={} last={:?} picked={}",
+                rng.counter(),
+                last.map(|l| l.id),
+                e.id
+            );
+        }
         out.push(e.id);
     }
 }

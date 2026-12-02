@@ -61,7 +61,7 @@
 use crate::dotnet_rng::{canonicalize_seed, deterministic_hash_code, Rng};
 
 /// One act model, identified by its C# `ModelId.Entry` slug.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, sts2env_derive::CausalHash)]
 pub enum ActVariant {
     /// Act 1 default (`Overgrowth.cs`) — `IsDefault`, and what a run walks
     /// unless it is told otherwise.

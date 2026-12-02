@@ -146,7 +146,7 @@ fn forge_for(
     state: &mut CombatState,
     forger: CreatureUid,
     amount: i32,
-    from_hammer_time: bool,
+    _from_hammer_time: bool,
 ) -> usize {
     if amount <= 0 {
         return 0;
@@ -233,17 +233,6 @@ fn forge_for(
         source_listener: None,
     };
     dispatch_after_forge(state, &ctx);
-
-    // Co-op: C# `HammerTimePower.AfterForge` (HammerTimePower.cs:26) makes
-    // every other living player Forge the same amount when its owner forges
-    // (GH #1004).
-    if !from_hammer_time && state.player_power_amount(PowerKind::HammerTime) > 0 {
-        sts2_core::coop::each_other_player(state, |state| {
-            if let Some(me) = state.player.creature_uid {
-                forge_for(state, me, amount, true);
-            }
-        });
-    }
 
     all_blades.len()
 }

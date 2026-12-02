@@ -102,7 +102,10 @@ fn eidolon_run(state: &mut CombatState, cards: &[sts2_core::CardUid]) {
         let _ = sts2_core::combat_loop::auto_play_specific_card_from_discard(state, uid, false);
         if let Some(resume) = state.pending_autoplay_resume.as_mut() {
             resume.continuation = Some(sts2_core::AutoPlayLoopCont {
-                resume_fn: eidolon_resume,
+                resume_fn: sts2_core::continuation::AutoplayCallback::new(
+                    "continuation/eidolon",
+                    eidolon_resume,
+                ),
                 iters: 0,
                 uids: cards[i + 1..].iter().copied().collect(),
                 force_exhaust: false,
@@ -115,6 +118,6 @@ fn eidolon_run(state: &mut CombatState, cards: &[sts2_core::CardUid]) {
 
 /// Resume entry point stored on [`sts2_core::AutoPlayLoopCont`]: play the
 /// remaining captured Eidolon cards.
-fn eidolon_resume(state: &mut CombatState, cont: &sts2_core::AutoPlayLoopCont) {
+pub(crate) fn eidolon_resume(state: &mut CombatState, cont: &sts2_core::AutoPlayLoopCont) {
     eidolon_run(state, &cont.uids);
 }

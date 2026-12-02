@@ -262,6 +262,7 @@ impl ListenerRef {
 /// applies when the action is `MOVE` AND not `UNPOWERED`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 #[repr(transparent)]
+#[derive(sts2env_derive::CausalHash)]
 pub struct ValueProps(pub u32);
 
 impl ValueProps {
@@ -355,12 +356,10 @@ impl ValueProps {
 /// **`#[non_exhaustive]`** is intentionally NOT applied; downstream
 /// engine code matches on this enum and exhaustive matching is the
 /// correctness invariant we want.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, sts2env_derive::CausalHash)]
 pub enum CreatureRef {
     /// The primary player (`state.player`).
     Player,
-    /// Ally at `state.allies[idx as usize]`.
-    Ally(u8),
     /// Enemy creature in `state.creatures` keyed by `CreatureUid`.
     Enemy(CreatureUid),
     /// **No creature** — the `null` half of C#'s nullable
@@ -422,7 +421,7 @@ impl CreatureRef {
     pub fn to_creature_uid(self, state: &CombatState) -> Option<CreatureUid> {
         match self {
             Self::Player => state.player.creature_uid,
-            Self::Ally(_) | Self::Nobody => None,
+            Self::Nobody => None,
             Self::Enemy(uid) => Some(uid),
         }
     }
@@ -447,12 +446,6 @@ pub fn owner_of_listener(state: &CombatState, listener: ListenerRef) -> Option<C
         ListenerRef::Power(uid) => {
             if state.player.powers.contains(&uid) {
                 return Some(CreatureRef::Player);
-            }
-            for (idx, ally) in state.allies.iter().enumerate() {
-                if ally.powers.contains(&uid) {
-                    let idx_u8 = u8::try_from(idx).expect("ally index fits in u8");
-                    return Some(CreatureRef::Ally(idx_u8));
-                }
             }
             // Bead `sts2-rs-d03` Phase 1: when the player-Creature is
             // present in `state.creatures` (canonical-pin unification),
@@ -799,10 +792,7 @@ fn power_hook_fold<R: PartialEq + core::fmt::Debug>(
 /// Debug builds: `hook`'s bit is clear, so its dispatcher skipped `body`.
 /// Check that the arena holds no trigger kind, then (sampled as
 /// `shadow_this_call` decides) run `body`, the ungated path, on a clone and
-/// require it to leave the clone equal to `state`: RNG cursors and counters
-/// through `CombatState` equality, and the event log
-/// ([`crate::event_log::EventLog::same_contents`]), which that equality
-/// ignores.
+/// require it to leave the clone equal to `state` (RNG cursors and counters).
 #[cfg(debug_assertions)]
 #[track_caller]
 fn shadow_dead_power_hook(
@@ -819,13 +809,6 @@ fn shadow_dead_power_hook(
     assert!(
         probe == *state,
         "a dead `{hook:?}` dispatch changed the state"
-    );
-    assert!(
-        probe
-            .combat_log
-            .event_log
-            .same_contents(&state.combat_log.event_log),
-        "a dead `{hook:?}` dispatch wrote the event log"
     );
 }
 
@@ -884,7 +867,6 @@ fn creature_power_amount(state: &CombatState, cr: CreatureRef, kind: PowerKind) 
                         .map(|p| p.amount)
                 })
         }
-        CreatureRef::Ally(idx) => power_amount_in(state, &state.allies[idx as usize].powers, kind),
         CreatureRef::Enemy(uid) => {
             let creature = state.creatures.iter().find(|c| c.id == uid.0)?;
             power_amount_in(state, &creature.powers, kind)
@@ -976,24 +958,6 @@ fn power_amount_in(state: &CombatState, power_uids: &[PowerUid], kind: PowerKind
 ///     after firing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
-    /// Record that a power TRIGGERED, for the workbench's `power_flash_vfx`.
-    ///
-    /// A pure side channel: applying it mutates nothing but the event log.
-    /// It exists because many C# `Flash()` sites sit inside hooks that hold
-    /// `&CombatState` and RETURN effects, so they cannot call
-    /// [`crate::event_log::flash_power`] directly.
-    ///
-    /// **Push it only under [`crate::event_log::armed`].** That guard is
-    /// load-bearing, not defensive: it keeps a disarmed run's effect stream
-    /// byte-identical to one with this variant absent, which is what lets ~90
-    /// flash sites be added across live power logic without disturbing
-    /// search, parity, or any test that asserts on effect vectors.
-    FlashPower {
-        /// Whose power fired — the listener's OWNER, not the acting creature.
-        creature: CreatureRef,
-        /// Which power.
-        power: crate::PowerKind,
-    },
     /// Recursively deal `amount` HP-loss damage to `target`, dealt by
     /// `dealer` with the given `props`. Mirrors Python's
     /// `combat.deal_damage(dealer, target, amount, props)` from inside a
@@ -1225,13 +1189,6 @@ pub enum Effect {
         /// Energy to add (non-positive amounts are no-ops).
         amount: i32,
     },
-    /// Grant every living player on the seated player's side `amount` energy
-    /// ([`crate::coop::every_player_gains_energy`]): v0.113.0
-    /// `CompostPower.AfterDeath`. GH #1337.
-    GainEnergyEveryPlayer {
-        /// Energy each player gains.
-        amount: i32,
-    },
     /// Grant the player `amount` Stars. Deferred from read-only listener
     /// walks (`StarNextTurnPower.AfterEnergyReset`). Routes through
     /// [`CombatState::gain_stars`].
@@ -1395,21 +1352,11 @@ fn gain_block_creature(
             }
         }
         // Nobody has no block pool to add to.
-        CreatureRef::Ally(_) | CreatureRef::Nobody => {}
+        CreatureRef::Nobody => {}
     }
     // Event log (C# `BlockGainedEntry`). This arm is the funnel for
     // MONSTER block — `Intent::Defend` routes here — as well as
     // effect-granted player block.
-    if crate::event_log::armed(state) {
-        let receiver = crate::event_log::LogCreature::of_dealer(state, target);
-        crate::event_log::record(
-            state,
-            crate::event_log::EventLogEntry::BlockGained {
-                receiver,
-                amount: final_block,
-            },
-        );
-    }
     let gained_ctx = BlockGainedCtx {
         target,
         amount: final_block,
@@ -1469,14 +1416,6 @@ pub fn apply_effect(state: &mut CombatState, effect: Effect) {
                 }
             });
         }
-        Effect::FlashPower { creature, power } => match creature {
-            CreatureRef::Player => crate::event_log::flash_player_power(state, power),
-            CreatureRef::Enemy(uid) => crate::event_log::flash_power(state, uid, power),
-            // A flash needs an owner to draw on. `Nobody` has no anchor, and
-            // `LogCreature` has no ally representation at all — the workbench
-            // draws no ally slot, so an ally's flash has nowhere to go.
-            CreatureRef::Ally(_) | CreatureRef::Nobody => {}
-        },
         Effect::DoomKill { target } => {
             doom_kill(state, target);
         }
@@ -1862,9 +1801,6 @@ pub fn apply_effect(state: &mut CombatState, effect: Effect) {
             // amounts and saturates at i8::MAX.
             state.gain_energy(amount);
         }
-        Effect::GainEnergyEveryPlayer { amount } => {
-            crate::coop::every_player_gains_energy(state, amount);
-        }
         Effect::GainStars { amount } => {
             // Player stars gain deferred from a read-only listener walk
             // (`StarNextTurnPower.AfterEnergyReset`). Routes through
@@ -2246,7 +2182,6 @@ pub fn juggling_before_card_played_v0111(
         }
     }
     if let Some(amount) = clone_amount {
-        crate::event_log::flash_player_power(state, PowerKind::Juggling);
         clone_card_to_hand(state, card_uid, amount, false);
     }
 }
@@ -2272,7 +2207,6 @@ pub fn juggling_after_card_played_v0113(state: &mut CombatState, card_uid: CardU
         .find(|power| power.kind == PowerKind::Juggling)
         .map(|power| power.amount);
     if let Some(amount) = clone_amount {
-        crate::event_log::flash_player_power(state, PowerKind::Juggling);
         clone_card_to_hand(state, card_uid, amount, false);
     }
 }
@@ -2550,24 +2484,7 @@ fn apply_dealhploss(
                     // C# `RemoveAllPowersAfterDeath` on player death — this is
                     // the path the Constrict/Poison/Thorns end-of-turn
                     // self-damage takes (bead `sts2-rs-2e9q2`).
-                    let _ = crate::coop::seated_player_died(state);
-                }
-            }
-        }
-        CreatureRef::Ally(idx) => {
-            let i = idx as usize;
-            if let Some(ally) = state.allies.get_mut(i) {
-                let unblockable = props.contains(ValueProps::UNBLOCKABLE);
-                let absorbed = if unblockable {
-                    0
-                } else {
-                    amount.min(ally.block).max(0)
-                };
-                ally.block -= absorbed;
-                let unblocked = (amount - absorbed).max(0);
-                ally.current_hp -= unblocked;
-                if ally.current_hp < 0 {
-                    ally.current_hp = 0;
+                    crate::combat_loop::kill_player_now(state);
                 }
             }
         }
@@ -2581,7 +2498,6 @@ fn apply_dealhploss(
 fn creature_ref_current_hp(state: &CombatState, target: CreatureRef) -> i32 {
     match target {
         CreatureRef::Player => state.player.current_hp,
-        CreatureRef::Ally(idx) => state.allies.get(idx as usize).map_or(0, |a| a.current_hp),
         CreatureRef::Enemy(uid) => state
             .creatures
             .iter()
@@ -2636,7 +2552,7 @@ pub fn doom_kill(state: &mut CombatState, target: CreatureRef) {
         CreatureRef::Enemy(uid) => {
             let _ = crate::damage::apply_damage_direct_kill(state, target, uid, current_hp, props);
         }
-        CreatureRef::Player | CreatureRef::Ally(_) => {
+        CreatureRef::Player => {
             apply_dealhploss(state, target, target, current_hp, props);
         }
         // Nothing to kill.
@@ -4309,8 +4225,7 @@ fn power_modify_damage_multiplicative(
             // player who applied it (`dealer == base.Applier`). The seated
             // player is the dealer `Player`; their Osty is not the applier,
             // so it counts. Inert solo, where the player applied every one.
-            let applier_hits = matches!(ctx.dealer, CreatureRef::Player)
-                && crate::coop::applied_by_seated(state, power.id);
+            let applier_hits = matches!(ctx.dealer, CreatureRef::Player);
             if owner == Some(ctx.target) && ctx.props.is_powered() && !applier_hits {
                 DamageMul {
                     num: i64::from(power.amount.max(0)),
@@ -4344,11 +4259,13 @@ fn power_modify_damage_multiplicative(
             // one player can cover two or three teammates (GH #1017): the
             // Covered powers bound to the owner's seat count them.
             if owner == Some(ctx.target) && ctx.props.is_powered() {
-                let seat = match owner {
-                    Some(CreatureRef::Ally(i)) => crate::coop::seat_of_ally(state, usize::from(i)),
-                    _ => state.coop.seated,
-                };
-                DamageMul::new(1 + crate::coop::intercept_covered_count(state, seat), 1)
+                let covered = state
+                    .powers
+                    .iter()
+                    .filter(|p| p.kind == PowerKind::Covered)
+                    .count()
+                    .max(1);
+                DamageMul::new(1 + i64::try_from(covered).unwrap_or(1), 1)
             } else {
                 DamageMul::ONE
             }
@@ -4557,7 +4474,6 @@ fn relic_modify_damage_multiplicative(
             };
             let dealer_hp = match ctx.dealer {
                 CreatureRef::Player => state.player.current_hp,
-                CreatureRef::Ally(idx) => state.allies[idx as usize].current_hp,
                 CreatureRef::Enemy(uid) => state
                     .creatures
                     .iter()
@@ -4734,16 +4650,7 @@ pub fn before_damage_received(
                     .is_some_and(|c| c.card_id == CardId::Omnislice);
             if owner == ctx.target && (ctx.props.is_powered() || omnislice_hit) {
                 let mut effects = SmallVec::new();
-                // C# `ThornsPower.cs:21` calls `Flash()` inside this same guard,
-                // so the flash fires exactly when the reflect does. Guarded on
-                // `armed` so a disarmed run's effect stream is unchanged — see
-                // `Effect::FlashPower`'s doc.
-                if crate::event_log::armed(state) {
-                    effects.push(Effect::FlashPower {
-                        creature: owner,
-                        power: PowerKind::Thorns,
-                    });
-                }
+                // C# `ThornsPower.cs:21` applies HP loss inside this same guard.
                 effects.push(Effect::DealHpLoss {
                     dealer: owner,
                     target: ctx.dealer,
@@ -4860,10 +4767,7 @@ fn power_modify_block_additive(
             // block a player card gives a co-op teammate (Lift, Constellation,
             // DemonicShield): the player's Dexterity applies to it. Every card
             // in the simulation is the player's.
-            let to_teammate = matches!(ctx.target, CreatureRef::Ally(_))
-                && owner == Some(CreatureRef::Player)
-                && ctx.card_source.is_some();
-            if (owner == Some(ctx.target) || to_teammate) && ctx.props.is_powered() {
+            if owner == Some(ctx.target) && ctx.props.is_powered() {
                 power.amount
             } else {
                 0
@@ -5187,17 +5091,6 @@ pub fn after_block_cleared(
             // C# (round-9 FROG_KNIGHT player.block; same Unpowered-block class
             // as the round-7 sweep, which missed this after_block_cleared site).
             //
-            // C# `BlockNextTurnPower.cs:23` flashes here — but
-            // `SelfFormingClayPower.AfterBlockCleared` has no `Flash()` call at
-            // all, so the two arms diverge here even though they share every
-            // other line. Effect stream unchanged when disarmed — see
-            // `Effect::FlashPower`'s doc.
-            if power.kind == PowerKind::BlockNextTurn && crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: CreatureRef::Player,
-                    power: PowerKind::BlockNextTurn,
-                });
-            }
             effects.push(Effect::GainBlockPlayerUnpowered {
                 amount: power.amount,
             });
@@ -5221,12 +5114,6 @@ pub fn after_block_cleared(
             let mut effects: SmallVec<[Effect; 2]> = SmallVec::new();
             // C# `ToricToughnessPower.cs:39` flashes inside this same guard,
             // before the block grant.
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: CreatureRef::Player,
-                    power: PowerKind::ToricToughness,
-                });
-            }
             effects.push(Effect::GainBlockPlayerUnpowered {
                 amount: power.counter,
             });
@@ -6562,18 +6449,7 @@ pub fn before_turn_end(
             let mut effects: SmallVec<[Effect; 4]> = SmallVec::new();
             // C# `HailstormPower.cs:37` calls `Flash()` inside BOTH guards —
             // `participants.Contains(Owner)` AND `frostOrbs >= FrostOrbs(1)` —
-            // and ABOVE the `CreatureCmd.Damage(HittableEnemies, ..)` call, so
-            // an arena with no living enemy still flashes. Pushing it before
-            // the per-enemy loop reproduces that: with the log armed the
-            // `!effects.is_empty()` tail then returns the lone flash. Guarded
-            // on `armed`, so a DISARMED run still returns `None` here and its
-            // effect stream is unchanged — see `Effect::FlashPower`'s doc.
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::Hailstorm,
-                });
-            }
+            // above the `CreatureCmd.Damage(HittableEnemies, ..)` call.
             if any_enemy_alive(state) {
                 effects.push(Effect::DealDamageToHittableEnemies {
                     dealer: owner,
@@ -6615,12 +6491,6 @@ pub fn before_turn_end(
             // 1` (the decrement branch above has no `Flash()`), before the
             // damage.
             let mut effects: SmallVec<[Effect; 4]> = SmallVec::new();
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::TheBomb,
-                });
-            }
             // One multi-target `CreatureCmd.Damage(HittableEnemies, ..)`
             // (TheBombPower.cs:56): its kills die after the last hit.
             if any_enemy_alive(state) {
@@ -6684,7 +6554,7 @@ pub fn before_turn_end(
             // two-player fight (GH #989).
             let pending_enemy_tick =
                 if creature_ref_side(owner) == Side::Enemy && state.round_no() != 1 {
-                    crate::coop::player_count(state)
+                    1
                 } else {
                     0
                 };
@@ -6698,12 +6568,6 @@ pub fn before_turn_end(
             // gone by the time it would run); everything past that point must
             // flash even when `block_amount` clamps to zero, so the flash sits
             // ahead of that clamp rather than folded into the effect it gates.
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::Plating,
-                });
-            }
             if block_amount > 0 {
                 // C# `PlatingPower.BeforeTurnEndEarly` grants `GainBlock(Owner,
                 // Amount, ValueProp.Unpowered)` — Frail/Dexterity do NOT scale it.
@@ -6796,24 +6660,16 @@ fn doom_kill_effects<A: smallvec::Array<Item = Effect>>(
     Some(effects)
 }
 
-/// RegenPower's tick: flash (event log), heal `amount`, decrement by 1. Shared
+/// RegenPower's tick: heal `amount`, decrement by 1. Shared
 /// by the v0.107.1 [`after_turn_end`] arm and the v0.111.0 [`before_turn_end`]
 /// arm, which differ only in the hook they ride.
 fn regen_tick_effects(
-    state: &CombatState,
+    _state: &CombatState,
     listener: ListenerRef,
     owner: CreatureRef,
     amount: i32,
 ) -> SmallVec<[Effect; 3]> {
     let mut effects = SmallVec::new();
-    // C# `RegenPower.cs:24` flashes inside the same guard, before the
-    // heal/decrement.
-    if crate::event_log::armed(state) {
-        effects.push(Effect::FlashPower {
-            creature: owner,
-            power: PowerKind::Regen,
-        });
-    }
     effects.push(Effect::HealCreature {
         target: owner,
         amount,
@@ -6953,12 +6809,6 @@ pub fn after_turn_end(
             // its own `PowerKind`, so the one C# site becomes one emission per arm;
             // the flash carries the SUBCLASS kind because that is the concrete
             // power the game flashes (its `Title` is the `OriginModel`'s).
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::SetupStrike,
-                });
-            }
             if power.amount != 0 {
                 effects.push(Effect::ApplyPower {
                     target: owner,
@@ -7162,12 +7012,6 @@ pub fn after_turn_end(
             // C# `HighVoltagePower.cs:25` flashes unconditionally inside
             // `participants.Contains(base.Owner)` — BEFORE the `Apply<Strength>`
             // call, with no amount check. `power.amount == 0` still flashes.
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::HighVoltage,
-                });
-            }
             if power.amount != 0 {
                 effects.push(Effect::ApplyPower {
                     target: owner,
@@ -7239,12 +7083,6 @@ pub fn after_turn_end(
             // (`_shouldApplyIntangible` flips true) — the "remove" half
             // (modeled above by `owner_has_intangible` declining to re-apply)
             // has no `Flash()` call in C#.
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::Nemesis,
-                });
-            }
             effects.push(Effect::ApplyPower {
                 target: owner,
                 kind: PowerKind::Intangible,
@@ -7372,12 +7210,6 @@ pub fn after_turn_end(
             // its own `PowerKind`, so the one C# site becomes one emission per arm;
             // the flash carries the SUBCLASS kind because that is the concrete
             // power the game flashes (its `Title` is the `OriginModel`'s).
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::FlexPotion,
-                });
-            }
             if power.amount != 0 {
                 effects.push(Effect::ApplyPower {
                     target: owner,
@@ -7410,12 +7242,6 @@ pub fn after_turn_end(
             // its own `PowerKind`, so the one C# site becomes one emission per arm;
             // the flash carries the SUBCLASS kind because that is the concrete
             // power the game flashes (its `Title` is the `OriginModel`'s).
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::ReptileTrinket,
-                });
-            }
             if power.amount != 0 {
                 effects.push(Effect::ApplyPower {
                     target: owner,
@@ -7447,12 +7273,6 @@ pub fn after_turn_end(
             // its own `PowerKind`, so the one C# site becomes one emission per arm;
             // the flash carries the SUBCLASS kind because that is the concrete
             // power the game flashes (its `Title` is the `OriginModel`'s).
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::SpeedPotion,
-                });
-            }
             if power.amount != 0 {
                 effects.push(Effect::ApplyPower {
                     target: owner,
@@ -7484,12 +7304,6 @@ pub fn after_turn_end(
             // its own `PowerKind`, so the one C# site becomes one emission per arm;
             // the flash carries the SUBCLASS kind because that is the concrete
             // power the game flashes (its `Title` is the `OriginModel`'s).
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::Anticipate,
-                });
-            }
             if power.amount != 0 {
                 effects.push(Effect::ApplyPower {
                     target: owner,
@@ -7517,12 +7331,6 @@ pub fn after_turn_end(
             // the abstract base, same shape as the `Coordinate` arm's
             // `TemporaryStrengthPower` doc above. Rust models each subclass
             // as its own `PowerKind`; the flash carries `Hotfix`.
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::Hotfix,
-                });
-            }
             if power.amount != 0 {
                 effects.push(Effect::ApplyPower {
                     target: owner,
@@ -7557,12 +7365,6 @@ pub fn after_turn_end(
                 (PowerKind::Focus, power.amount)
             };
             let mut effects = SmallVec::new();
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: power.kind,
-                });
-            }
             effects.push(Effect::RemovePower { listener });
             if revert != 0 {
                 effects.push(Effect::ApplyPower {
@@ -7609,12 +7411,6 @@ pub fn after_turn_end(
             let mut effects = SmallVec::new();
             // C# `TemporaryFocusPower.cs:173` flashes here — inherited from
             // the abstract base; the flash carries `Synchronize`.
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::Synchronize,
-                });
-            }
             if power.amount != 0 {
                 effects.push(Effect::ApplyPower {
                     target: owner,
@@ -7643,12 +7439,6 @@ pub fn after_turn_end(
             // its own `PowerKind`, so the one C# site becomes one emission per arm;
             // the flash carries the SUBCLASS kind because that is the concrete
             // power the game flashes (its `Title` is the `OriginModel`'s).
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::HelicalDart,
-                });
-            }
             if power.amount != 0 {
                 effects.push(Effect::ApplyPower {
                     target: owner,
@@ -7678,12 +7468,6 @@ pub fn after_turn_end(
             // its own `PowerKind`, so the one C# site becomes one emission per arm;
             // the flash carries the SUBCLASS kind because that is the concrete
             // power the game flashes (its `Title` is the `OriginModel`'s).
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::CrushUnder,
-                });
-            }
             if power.amount != 0 {
                 effects.push(Effect::ApplyPower {
                     target: owner,
@@ -7714,12 +7498,6 @@ pub fn after_turn_end(
             // its own `PowerKind`, so the one C# site becomes one emission per arm;
             // the flash carries the SUBCLASS kind because that is the concrete
             // power the game flashes (its `Title` is the `OriginModel`'s).
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::DyingStar,
-                });
-            }
             if power.amount != 0 {
                 effects.push(Effect::ApplyPower {
                     target: owner,
@@ -7749,12 +7527,6 @@ pub fn after_turn_end(
             // its own `PowerKind`, so the one C# site becomes one emission per arm;
             // the flash carries the SUBCLASS kind because that is the concrete
             // power the game flashes (its `Title` is the `OriginModel`'s).
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::EnfeeblingTouch,
-                });
-            }
             if power.amount != 0 {
                 effects.push(Effect::ApplyPower {
                     target: owner,
@@ -7786,12 +7558,6 @@ pub fn after_turn_end(
             // its own `PowerKind`, so the one C# site becomes one emission per arm;
             // the flash carries the SUBCLASS kind because that is the concrete
             // power the game flashes (its `Title` is the `OriginModel`'s).
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::MonarchsGazeStrengthDown,
-                });
-            }
             if power.amount != 0 {
                 effects.push(Effect::ApplyPower {
                     target: owner,
@@ -7821,12 +7587,6 @@ pub fn after_turn_end(
             // its own `PowerKind`, so the one C# site becomes one emission per arm;
             // the flash carries the SUBCLASS kind because that is the concrete
             // power the game flashes (its `Title` is the `OriginModel`'s).
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::Coordinate,
-                });
-            }
             if power.amount != 0 {
                 effects.push(Effect::ApplyPower {
                     target: owner,
@@ -7856,12 +7616,6 @@ pub fn after_turn_end(
             // its own `PowerKind`, so the one C# site becomes one emission per arm;
             // the flash carries the SUBCLASS kind because that is the concrete
             // power the game flashes (its `Title` is the `OriginModel`'s).
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::FeedingFrenzy,
-                });
-            }
             if power.amount != 0 {
                 effects.push(Effect::ApplyPower {
                     target: owner,
@@ -7892,12 +7646,6 @@ pub fn after_turn_end(
             // its own `PowerKind`, so the one C# site becomes one emission per arm;
             // the flash carries the SUBCLASS kind because that is the concrete
             // power the game flashes (its `Title` is the `OriginModel`'s).
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::PiercingWail,
-                });
-            }
             if power.amount != 0 {
                 effects.push(Effect::ApplyPower {
                     target: owner,
@@ -7928,12 +7676,6 @@ pub fn after_turn_end(
             // its own `PowerKind`, so the one C# site becomes one emission per arm;
             // the flash carries the SUBCLASS kind because that is the concrete
             // power the game flashes (its `Title` is the `OriginModel`'s).
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::DarkShackles,
-                });
-            }
             if power.amount != 0 {
                 effects.push(Effect::ApplyPower {
                     target: owner,
@@ -7964,12 +7706,6 @@ pub fn after_turn_end(
             // its own `PowerKind`, so the one C# site becomes one emission per arm;
             // the flash carries the SUBCLASS kind because that is the concrete
             // power the game flashes (its `Title` is the `OriginModel`'s).
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::ShacklingPotion,
-                });
-            }
             if power.amount != 0 {
                 effects.push(Effect::ApplyPower {
                     target: owner,
@@ -7991,12 +7727,6 @@ pub fn after_turn_end(
             let mut effects = SmallVec::new();
             // C# `TemporaryFocusPower.cs:173` flashes here — inherited from
             // the abstract base; the flash carries `FocusedStrike`.
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::FocusedStrike,
-                });
-            }
             if power.amount != 0 {
                 effects.push(Effect::ApplyPower {
                     target: owner,
@@ -8045,12 +7775,6 @@ pub fn after_turn_end(
             // its own `PowerKind`, so the one C# site becomes one emission per arm;
             // the flash carries the SUBCLASS kind because that is the concrete
             // power the game flashes (its `Title` is the `OriginModel`'s).
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::ManglePower,
-                });
-            }
 
             // Apply +Strength (alive creatures: stacks with the existing
             // Strength(-amount), reaching 0, which triggers removal).
@@ -8093,12 +7817,6 @@ pub fn after_turn_end(
             // C# `TerritorialPower.cs:25` flashes unconditionally inside
             // `participants.Contains(base.Owner)` — before the Strength
             // grant, with no amount check.
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::Territorial,
-                });
-            }
             if power.amount != 0 {
                 effects.push(Effect::ApplyPower {
                     target: owner,
@@ -8152,12 +7870,6 @@ pub fn after_turn_end(
             // C# `DemisePower.cs:23` flashes unconditionally inside
             // `participants.Contains(base.Owner)` — before the Damage call,
             // with no amount check.
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::Demise,
-                });
-            }
             if power.amount > 0 {
                 effects.push(Effect::DealHpLoss {
                     dealer: owner,
@@ -8235,12 +7947,6 @@ pub fn after_turn_end(
             let mut effects = SmallVec::new();
             // C# `TangledPower.cs:44` flashes inside this same guard, before
             // the self-remove.
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::Tangled,
-                });
-            }
             effects.push(Effect::RemovePower { listener });
             Some(effects)
         }
@@ -8262,12 +7968,6 @@ pub fn after_turn_end(
             let mut effects = SmallVec::new();
             // C# `RingingPower.cs:46` flashes inside this same guard, before
             // the self-remove.
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::Ringing,
-                });
-            }
             effects.push(Effect::RemovePower { listener });
             Some(effects)
         }
@@ -8315,18 +8015,7 @@ pub fn after_turn_end(
             if ctx.side != Side::Enemy {
                 return None;
             }
-            let owner = owner_of_listener(state, listener);
             let mut effects = SmallVec::new();
-            // C# `TaintedPower.cs:35` flashes inside this same guard, before
-            // the self-remove.
-            if let Some(owner) = owner {
-                if crate::event_log::armed(state) {
-                    effects.push(Effect::FlashPower {
-                        creature: owner,
-                        power: PowerKind::Tainted,
-                    });
-                }
-            }
             effects.push(Effect::RemovePower { listener });
             Some(effects)
         }
@@ -8535,12 +8224,6 @@ pub fn after_turn_end(
             // C# `RitualPower.cs:54` flashes here — reached only when the
             // just-applied-by-enemy skip above did NOT fire — before the
             // `Apply<Strength>` call, with no amount check of its own.
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::Ritual,
-                });
-            }
             if power.amount != 0 {
                 effects.push(Effect::ApplyPower {
                     target: owner,
@@ -8737,11 +8420,8 @@ pub fn on_turn_end_enemy_side(
             }
             // An enemy's Plating sheds `Decrement` = `Players.Count`
             // (`PlatingPower.cs:29-36`, `:72-77`; GH #989).
-            let delta = if enemy_plating {
-                -crate::coop::player_count(state)
-            } else {
-                -1
-            };
+            let _ = enemy_plating;
+            let delta = -1;
             let mut effects = SmallVec::new();
             effects.push(Effect::DecrementPowerAmount { listener, delta });
             Some(effects)
@@ -8954,9 +8634,7 @@ pub fn after_side_turn_start(
             // of player Accelerant — under-dealing poison and under-decrementing
             // the stack (Silent seeds 296/142: monster hp + poison-amount skew).
             let accel_sum: i32 = match owner_side {
-                Side::Enemy => {
-                    crate::coop::players_power_amount(state, PowerKind::Accelerant).max(0)
-                }
+                Side::Enemy => state.player_power_amount(PowerKind::Accelerant).max(0),
                 Side::Player => state
                     .enemy_uids
                     .iter()
@@ -9043,12 +8721,6 @@ pub fn after_side_turn_start(
             // (a hittable enemy exists) check that gates the Doom apply comes
             // AFTER the flash, so a Countdown with no hittable enemy still
             // flashes with no Doom applied.
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::Countdown,
-                });
-            }
             if power.amount > 0 {
                 let applier = owner.to_creature_uid(state);
                 effects.push(Effect::ApplyPowerToRandomHittableEnemy {
@@ -9107,36 +8779,8 @@ pub fn after_side_turn_start(
                 return None;
             }
             let mut effects = SmallVec::new();
-            // C# `CoolantPower.cs:25` calls `Flash()` inside the
-            // `participants.Contains(Owner)` guard and NOTHING ELSE — above the
-            // orb grouping, above the Block grant. So the flash's only gate is
-            // the side check just made, and the payload's guards below are the
-            // Rust arm's own. Guarded on `armed` so a disarmed run's effect
-            // stream is unchanged — see `Effect::FlashPower`'s doc.
-            //
-            // This arm is the one that used to sit under the two payload
-            // guards, which made it the single REACHABLE-IN-REAL-PLAY member of
-            // the WraithForm under-fire class: a Defect starting a turn with an
-            // empty orb queue (turn 1 before any channel, or after Fission / a
-            // full evoke) flashes in the game and did not flash here. An
-            // ordinary board state, not a corner case — hence the split, while
-            // its siblings (`amount <= 0` on BiasedCognition, Genesis, Arsenal,
-            // Pillar, Smokestack, ChildOfTheStars, BlackHole) stay as they are,
-            // being unreachable: a Counter power is popped at 0.
-            //
-            // Splitting the gates leaves combat untouched by construction. The
-            // payload conditions are unchanged and still decide the ONLY
-            // state-mutating effect; the empty-belt walk now returns
-            // `Some([flash])` where it returned `None`, and
-            // `collect_after_side_turn_start` merely `extend`s what it gets, so
-            // `None` and an empty `Some` are the same list. Disarmed, nothing is
-            // pushed at all and the tail below returns `None` exactly as before.
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::Coolant,
-                });
-            }
+            // C# `CoolantPower.cs:25` checks the `participants.Contains(Owner)`
+            // guard before grouping orbs and granting Block.
             let mut kinds: SmallVec<[crate::orbs::OrbKind; 6]> = SmallVec::new();
             for orb in &state.player.orbs.slots {
                 let k = crate::orbs::OrbKind::of(orb);
@@ -9193,17 +8837,8 @@ pub fn after_side_turn_start(
                 return None;
             }
             let mut effects = SmallVec::new();
-            // C# `WraithFormPower.cs:25` calls `Flash()` inside the same
-            // `participants.Contains(Owner)` guard, immediately before the
-            // Dexterity drain. Guarded on `armed` so a disarmed run's effect
-            // stream is unchanged — see `Effect::FlashPower`'s doc.
-            //
-            // KNOWN DEVIATION, shared by several flash sites (DemonForm,
-            // NoxiousFumes, Juggernaut, Vicious, InfiniteBlades and this one):
-            // no C# `Flash()` among them is gated on the POWER'S OWN `Amount`,
-            // but every Rust arm early-returns on `power.amount <= 0` before
-            // reaching the push — so a zero-amount instance flashes in the game
-            // and does not flash here.
+            // C# `WraithFormPower.cs:25` drains Dexterity inside the
+            // `participants.Contains(Owner)` guard.
             //
             // Two of the six do have an amount test above the `Flash()`, and it
             // is a different quantity: `JuggernautPower.cs:19` and
@@ -9219,12 +8854,6 @@ pub fn after_side_turn_start(
             // the flash", i.e. reshaping live power logic to host a log line,
             // which the porting rules forbid. Recorded so the gap is a known
             // deviation rather than an accident.
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::WraithForm,
-                });
-            }
             effects.push(Effect::ApplyPower {
                 target: owner,
                 kind: PowerKind::Dexterity,
@@ -9401,18 +9030,8 @@ pub fn after_side_turn_start(
                 return None;
             }
             let mut effects = SmallVec::new();
-            // C# `BiasedCognitionPower.cs:25` calls `Flash()` inside the same
-            // `participants.Contains(Owner)` guard, immediately before the
-            // negative-Focus apply. Guarded on `armed` so a disarmed run's
-            // effect stream is unchanged — see `Effect::FlashPower`'s doc.
-            // (The `power.amount == 0` early return above is the WraithForm
-            // under-fire deviation documented there.)
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::BiasedCognition,
-                });
-            }
+            // C# `BiasedCognitionPower.cs:25` applies negative Focus inside the
+            // `participants.Contains(Owner)` guard.
             effects.push(Effect::ApplyPower {
                 target: owner,
                 kind: PowerKind::Focus,
@@ -9437,16 +9056,8 @@ pub fn after_side_turn_start(
                 return None;
             }
             let mut effects = SmallVec::new();
-            // C# `DemonFormPower.cs:25` calls `Flash()` inside the same
-            // `participants.Contains(Owner)` guard, immediately before the
-            // Strength apply. Guarded on `armed` so a disarmed run's effect
-            // stream is unchanged — see `Effect::FlashPower`'s doc.
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::DemonForm,
-                });
-            }
+            // C# `DemonFormPower.cs:25` applies Strength inside the
+            // `participants.Contains(Owner)` guard.
             effects.push(Effect::ApplyPower {
                 target: owner,
                 kind: PowerKind::Strength,
@@ -9510,12 +9121,6 @@ pub fn after_side_turn_start(
             // `participants.Contains(Owner)` guard, BEFORE the per-enemy Poison
             // apply — so it fires even when no enemy is hittable. Guarded on
             // `armed` so a disarmed run's effect stream is unchanged.
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::NoxiousFumes,
-                });
-            }
             for enemy_uid in state.enemy_uids.iter().copied() {
                 let alive = state
                     .creatures
@@ -9589,12 +9194,6 @@ pub fn after_side_turn_start(
             // the block gain — so it fires even when neither would (counter 0,
             // amount 0). Guarded on `armed` so a disarmed run's effect stream
             // is unchanged.
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::CrimsonMantle,
-                });
-            }
             if power.counter > 0 {
                 effects.push(Effect::DealHpLoss {
                     dealer: owner,
@@ -9769,7 +9368,7 @@ noop_hook!(on_turn_start_own_side, TurnSelfCtx, (), ());
 #[must_use]
 fn creature_ref_side(r: CreatureRef) -> Side {
     match r {
-        CreatureRef::Player | CreatureRef::Ally(_) => Side::Player,
+        CreatureRef::Player => Side::Player,
         CreatureRef::Enemy(_) => Side::Enemy,
         // Unreachable: every caller passes a listener OWNER, and
         // `owner_of_listener` resolves against real power / relic rows, so it
@@ -9870,7 +9469,7 @@ pub fn after_death(
                 && ctx.dead_side == Side::Enemy =>
         {
             let mut effects = SmallVec::new();
-            effects.push(Effect::GainEnergyEveryPlayer {
+            effects.push(Effect::GainEnergy {
                 amount: power.amount,
             });
             Some(effects)
@@ -9905,12 +9504,6 @@ pub fn after_death(
             let mut effects: SmallVec<[Effect; 2]> = SmallVec::new();
             // C# `CrabRagePower.cs:35` flashes inside this same guard, before
             // the Strength/block grant.
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::CrabRage,
-                });
-            }
             effects.push(Effect::ApplyPower {
                 target: owner,
                 kind: PowerKind::Strength,
@@ -9963,12 +9556,6 @@ pub fn after_death(
             let mut effects: SmallVec<[Effect; 2]> = SmallVec::new();
             // C# `RavenousPower.cs:28` flashes inside this same guard, before
             // the stun/Strength grant.
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: owner,
-                    power: PowerKind::Ravenous,
-                });
-            }
             effects.push(Effect::ApplyPower {
                 target: owner,
                 kind: PowerKind::Strength,
@@ -10118,23 +9705,16 @@ pub fn dispatch_after_death(state: &mut CombatState, ctx: &AfterDeathCtx) {
 /// (CrabRage, Ravenous) — see [`dispatch_after_death_enemy_powers`].
 pub fn dispatch_after_death_player_powers(state: &mut CombatState, ctx: &AfterDeathCtx) {
     dispatch_after_death_player_powers_seated(state, ctx);
-    crate::coop::seat_pass(state, ctx, |state, ctx| {
-        dispatch_after_death_player_powers_seated(state, ctx);
-    });
 }
 
 /// [`dispatch_after_death_player_powers`] for the seated player.
 fn dispatch_after_death_player_powers_seated(state: &mut CombatState, ctx: &AfterDeathCtx) {
-    let enemy_powers: SmallVec<[PowerUid; 16]> = if state.coop.seat_pass {
-        SmallVec::new()
-    } else {
-        state
-            .enemy_uids
-            .iter()
-            .filter_map(|uid| crate::creature_by_id(&state.creatures, uid.0))
-            .flat_map(|c| c.powers.iter().copied())
-            .collect()
-    };
+    let enemy_powers: SmallVec<[PowerUid; 16]> = state
+        .enemy_uids
+        .iter()
+        .filter_map(|uid| crate::creature_by_id(&state.creatures, uid.0))
+        .flat_map(|c| c.powers.iter().copied())
+        .collect();
     let listeners: SmallVec<[ListenerRef; 16]> = iter_power_listeners(state)
         .filter(|l| !matches!(l, ListenerRef::Power(uid) if enemy_powers.contains(uid)))
         .collect();
@@ -10146,15 +9726,12 @@ fn dispatch_after_death_player_powers_seated(state: &mut CombatState, ctx: &Afte
 
 /// The player's cards' `AfterDeath` (C# `CardModel.AfterDeath`), after the
 /// relics in the same per-player listener list, for every seat.
-pub fn dispatch_after_death_cards(state: &mut CombatState, ctx: &AfterDeathCtx) {
+pub fn dispatch_after_death_cards(state: &mut CombatState, _ctx: &AfterDeathCtx) {
     // Necrobinder `Melancholy.AfterDeath`: C# fires `CardModel.AfterDeath` on
     // every card in a combat pile for ANY creature death (CreatureCmd.cs:371).
     // Reduce each in-pile Melancholy's this-combat cost by 1 (clamped 0). See
     // [`CombatState::reduce_melancholy_cost_on_death`].
     state.reduce_melancholy_cost_on_death();
-    crate::coop::seat_pass(state, ctx, |state, _| {
-        state.reduce_melancholy_cost_on_death();
-    });
 }
 
 /// One enemy's power `AfterDeath` witnesses (CrabRage, Ravenous). C# lists an
@@ -10491,18 +10068,8 @@ pub fn after_energy_reset(
                 return None;
             }
             let mut effects: SmallVec<[Effect; 2]> = SmallVec::new();
-            // C# `GenesisPower.cs:18` calls `Flash()` inside the same
-            // `player == Owner.Player` guard, immediately before
-            // `PlayerCmd.GainStars(Amount)`. Guarded on `armed` so a disarmed
-            // run's effect stream is unchanged — see `Effect::FlashPower`'s
-            // doc. (The `power.amount <= 0` early return above is the
-            // WraithForm under-fire deviation documented there.)
-            if crate::event_log::armed(state) {
-                effects.push(Effect::FlashPower {
-                    creature: CreatureRef::Player,
-                    power: PowerKind::Genesis,
-                });
-            }
+            // C# `GenesisPower.cs:18` gains stars inside the
+            // `player == Owner.Player` guard.
             effects.push(Effect::GainStars {
                 amount: power.amount,
             });
@@ -10612,25 +10179,13 @@ pub fn iter_power_listeners(state: &CombatState) -> impl Iterator<Item = Listene
     } else {
         PlayerPowerWalk::Mirror(creature_powers.iter())
     };
-    let ally_powers = state.allies.iter().flat_map(|a| a.powers.iter().copied());
-    // In a co-op seat pass the enemies already heard the event in the main
-    // walk; the pass is for the seated teammate's own listeners
-    // (`crate::coop::seat_pass`).
-    let enemy_uids: &[CreatureUid] = if state.coop.seat_pass {
-        &[]
-    } else {
-        &state.enemy_uids
-    };
-    let enemy_powers = enemy_uids.iter().flat_map(move |uid| {
+    let enemy_powers = state.enemy_uids.iter().flat_map(move |uid| {
         crate::creature_by_id(&state.creatures, uid.0)
             .map(|c| c.powers.iter().copied())
             .into_iter()
             .flatten()
     });
-    player_powers
-        .chain(ally_powers)
-        .chain(enemy_powers)
-        .map(ListenerRef::Power)
+    player_powers.chain(enemy_powers).map(ListenerRef::Power)
 }
 
 /// The player's half of [`iter_power_listeners`]: the mirror list as is, or
@@ -11089,7 +10644,7 @@ pub(crate) fn tally_hardened_shell_damage(
             CreatureRef::Enemy(uid) => Some(uid),
             // No STS2 ally carries HardenedShell at this pin; Nobody owns
             // nothing.
-            CreatureRef::Ally(_) | CreatureRef::Nobody => None,
+            CreatureRef::Nobody => None,
         };
         if let Some(target_uid) = target_uid {
             let shell_pid = state
@@ -11147,7 +10702,7 @@ fn after_damage_received_lanes(
             CreatureRef::Enemy(uid) => Some(uid),
             // Allies are not supported as Slippery owners at this pin
             // (no STS2 ally has SlipperyPower); Nobody owns nothing.
-            CreatureRef::Ally(_) | CreatureRef::Nobody => None,
+            CreatureRef::Nobody => None,
         };
         if let Some(target_uid) = target_uid {
             // Find the target creature's powers list, then filter to
@@ -11172,7 +10727,6 @@ fn after_damage_received_lanes(
             for puid in slippery_uids {
                 // C# `SlipperyPower.cs:36` flashes inside this same guard,
                 // before `PowerCmd.Decrement(this)`.
-                crate::event_log::flash_power(state, target_uid, PowerKind::Slippery);
                 apply_effect(
                     state,
                     Effect::DecrementPowerAmount {
@@ -11418,7 +10972,6 @@ fn after_damage_received_lanes(
             // C# `TheGambitPower.cs:21` flashes AFTER `PowerCmd.Remove(this)`
             // and BEFORE `CreatureCmd.Kill` — matched here between the same
             // two steps.
-            crate::event_log::flash_player_power(state, PowerKind::TheGambit);
             state.player.current_hp = 0;
             state.sync_creature_current_hp_from_player();
             // C# `CreatureCmd.Kill` still runs the `Hook.ShouldDie` ladder
@@ -11433,7 +10986,7 @@ fn after_damage_received_lanes(
                 prevented = crate::relic_effects::dispatch_should_die_late(state) || prevented;
             }
             if !prevented || state.player.current_hp <= 0 {
-                let _ = crate::coop::seated_player_died(state);
+                crate::combat_loop::kill_player_now(state);
             }
             return;
         }
@@ -11660,7 +11213,6 @@ fn dispatch_after_damage_given_body(
                 // C# `ImbalancedPower.cs:21` flashes inside this same guard
                 // (`dealer == Owner && result.WasFullyBlocked`), before the
                 // stun/off-balance branch.
-                crate::event_log::flash_power(state, dealer_uid, PowerKind::Imbalanced);
                 if let Some(creature) = state.creatures.iter_mut().find(|c| c.id == dealer_uid.0) {
                     let is_rock = creature.species == Some(crate::MonsterKind::BowlbugRock);
                     if let Some(ai) = creature.ai.as_mut() {
@@ -11813,7 +11365,7 @@ fn dispatch_after_damage_given_body(
                 }
             }
         }
-        CreatureRef::Ally(_) | CreatureRef::Nobody => {}
+        CreatureRef::Nobody => {}
     }
 }
 
@@ -11958,7 +11510,7 @@ fn react_reaper_form(state: &mut CombatState, ctx: &DamageCtx, total_damage: i32
         let dealer_is_owner_or_pet = match ctx.dealer {
             CreatureRef::Player => true,
             CreatureRef::Enemy(uid) => state.player.pet_uid == Some(uid),
-            CreatureRef::Ally(_) | CreatureRef::Nobody => false,
+            CreatureRef::Nobody => false,
         };
         if dealer_is_owner_or_pet {
             if let Some(target_uid) = ctx.target.to_creature_uid(state) {
@@ -12187,7 +11739,7 @@ dispatch_void_hook!(
 type PowerListenerOwnerRows = SmallVec<[(crate::PowerUid, CreatureRef); 12]>;
 
 /// Build, once per call, the owner-tagged row cache the cold damage walks
-/// ([`damage_amount_flashes`], [`damage_modifier_breakdown`]) iterate instead
+/// ([`damage_modifier_breakdown`]) iterate instead
 /// of re-running [`owner_of_listener`]'s linear arena scan per listener per
 /// channel. The hot damage/block/hp-lost folds walk the same rows without the
 /// buffer, through [`for_each_power_owned_by`].
@@ -12199,10 +11751,7 @@ type PowerListenerOwnerRows = SmallVec<[(crate::PowerUid, CreatureRef); 12]>;
 ///       [`CreatureRef::Player`] (`owner_of_listener` hits either the
 ///       `state.player.powers.contains` fast path or the
 ///       `player_creature_id` discrimination branch, both → `Player`);
-///   (b) each ally's powers in order (`CreatureRef::Ally(idx)` — the
-///       resolver's ally scan, unique uids can't also live in
-///       `state.player.powers`);
-///   (c) each enemy's powers in `enemy_uids` order, with the SAME
+///   (b) each enemy's powers in `enemy_uids` order, with the SAME
 ///       `player_creature_id` discrimination `owner_of_listener` applies on
 ///       its arena scan (a uid lives in exactly one creature's list, so the
 ///       resolver's first arena match is this creature).
@@ -12228,13 +11777,6 @@ fn power_listener_owner_rows(state: &CombatState) -> PowerListenerOwnerRows {
     for &uid in &state.player.powers {
         if !creature_powers.contains(&uid) {
             rows.push((uid, CreatureRef::Player));
-        }
-    }
-    // (b) allies in slot order.
-    for (idx, ally) in state.allies.iter().enumerate() {
-        let idx_u8 = u8::try_from(idx).expect("ally index fits in u8");
-        for &uid in &ally.powers {
-            rows.push((uid, CreatureRef::Ally(idx_u8)));
         }
     }
     // (c) enemies in `enemy_uids` order, mirroring `owner_of_listener`'s
@@ -12309,15 +11851,6 @@ fn for_each_power_owned_by(
             }
         }
     }
-    // (b) allies in slot order.
-    for (idx, ally) in state.allies.iter().enumerate() {
-        let owner = CreatureRef::Ally(u8::try_from(idx).expect("ally index fits in u8"));
-        if wanted(owner) {
-            for &uid in &ally.powers {
-                visit(uid, owner);
-            }
-        }
-    }
     // (c) enemies in `enemy_uids` order, the player's mirror labelled `Player`
     // as in [`power_listener_owner_rows`].
     let player_creature_id = state.player.creature_uid.map(|u| u.0);
@@ -12387,12 +11920,9 @@ fn damage_power_stage(
 #[inline(always)]
 fn block_power_stage(state: &CombatState, ctx: &BlockCtx) -> (i32, DamageMul) {
     let (mut additive, mut mul) = (0i32, DamageMul::ONE);
-    // Block a player card gives a co-op teammate also reads the player's
-    // Dexterity (see the `PowerKind::Dexterity` arm).
-    let card_to_teammate = matches!(ctx.target, CreatureRef::Ally(_)) && ctx.card_source.is_some();
     for_each_power_owned_by(
         state,
-        |owner| owner == ctx.target || (card_to_teammate && owner == CreatureRef::Player),
+        |owner| owner == ctx.target,
         |power, owner| {
             let owner = Some(owner);
             if MODIFY_BLOCK_ADDITIVE_ARMS.contains(power.kind) {
@@ -12853,79 +12383,6 @@ pub fn modify_damage_parts(state: &CombatState, ctx: &DamageCtx) -> DamageParts 
 /// arm is an unconditional `i32::MAX`, so no relic can ever bind one, and none
 /// overrides `AfterModifyingDamageAmount` either.
 ///
-/// Read-only and deliberately COLD: callers gate it on `event_log::armed`, so
-/// nothing here runs under search. Returns owner + kind, which is all
-/// `flash_power` / `flash_player_power` need.
-#[must_use]
-pub fn damage_amount_flashes(
-    state: &CombatState,
-    base_damage: i32,
-    ctx: &DamageCtx,
-) -> smallvec::SmallVec<[(CreatureRef, PowerKind); 4]> {
-    let mut out: smallvec::SmallVec<[(CreatureRef, PowerKind); 4]> = smallvec::SmallVec::new();
-    let rows = power_listener_owner_rows(state);
-
-    // Multiplicative stage: admitted when the listener's own multiplier is not
-    // the identity. Only Slow flashes, but the test is the general one.
-    for &(uid, owner) in &rows {
-        let Some(power) = state.powers.get_by_id(uid.0) else {
-            continue;
-        };
-        if power.kind != PowerKind::Slow {
-            continue;
-        }
-        let listener = ListenerRef::Power(uid);
-        if modify_damage_multiplicative_with_owner(state, listener, Some(owner), ctx)
-            != DamageMul::ONE
-        {
-            out.push((owner, power.kind));
-        }
-    }
-
-    // Cap stage: `num` starts at the post-multiplicative amount, as a rational.
-    let parts = modify_damage_parts(state, ctx);
-    let folded_cap = parts.cap;
-    let (mut num_n, mut num_d) = parts.value_frac(base_damage);
-    debug_assert!(num_d > 0, "DamageMul::den is constructed positive");
-    let mut running_min = i32::MAX;
-    for &(uid, owner) in &rows {
-        let Some(power) = state.powers.get_by_id(uid.0) else {
-            continue;
-        };
-        let listener = ListenerRef::Power(uid);
-        let this_cap = modify_damage_cap_with_owner(state, listener, Some(owner), ctx);
-        if this_cap >= running_min {
-            continue;
-        }
-        running_min = this_cap;
-        // `num > num5`, as `num_n / num_d > this_cap`.
-        if num_n > i128::from(this_cap) * num_d {
-            num_n = i128::from(this_cap);
-            num_d = 1;
-            if matches!(power.kind, PowerKind::Intangible | PowerKind::HardToKill) {
-                out.push((owner, power.kind));
-            }
-        }
-    }
-
-    // The drift guard for this whole function. It walks the cap stage a SECOND
-    // time (the first being `modify_damage_parts`'s fold) because the C#'s
-    // listener selection is order- and threshold-sensitive in a way a
-    // `cap.min(...)` fold discards — but the two must still arrive at the same
-    // minimum, or one of them is walking a different listener set. Relics are
-    // deliberately absent from the walk above: their `modify_damage_cap` arm is
-    // an unconditional `i32::MAX`, and if that ever changes this assertion is
-    // what says so.
-    //
-    // A debug assert rather than a test: it then holds across every fixture in
-    // the suite that lands a hit with the log armed, instead of the handful a
-    // dedicated test would think to build.
-    debug_assert_eq!(
-        running_min, folded_cap,
-        "damage_amount_flashes' cap walk disagrees with modify_damage's fold"
-    );
-    out
-}
 
 /// Which listener a [`DamageModifier`] row is attributing the change to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12991,7 +12448,7 @@ pub struct DamageModifier {
 /// can never show arithmetic that does not add up.
 ///
 /// Read-only and deliberately COLD — the wire serializer is the only caller.
-/// Modelled on [`damage_amount_flashes`], which walks the same listeners for
+/// Modelled on which walks the same listeners for
 /// the same reason (naming the ones that moved the number).
 #[must_use]
 pub fn damage_modifier_breakdown(
@@ -13317,14 +12774,6 @@ fn modify_block_parts(state: &CombatState, base_block: i32, ctx: &BlockCtx) -> (
         DamageMul::ONE
     };
     let mul = power_mul.compose(relic_mul);
-    // C# `MultiplayerScalingModel.ModifyBlockMultiplicative`: an enemy's powered
-    // or move block grows with the player count.
-    let mul = match (ctx.target, crate::coop::enemy_block_scaling(state)) {
-        (CreatureRef::Enemy(_), Some((num, den))) if ctx.props.is_powered() => {
-            mul.compose(DamageMul::new(i64::from(num), i64::from(den)))
-        }
-        _ => mul,
-    };
     (after_add, mul)
 }
 
@@ -13431,19 +12880,6 @@ pub fn dispatch_after_block_gained(state: &mut CombatState, ctx: &BlockGainedCtx
                 .push(card.0.get());
         }
     }
-
-    // ── Beacon of Hope (co-op) ───────────────────────────────────────────
-    // C# `BeaconOfHopePower.AfterBlockGained` (BeaconOfHopePower.cs:47-55):
-    // on the players' turn, block the owner gains gives every other living
-    // player half of it (C#'s `(int)` block store truncates the half).
-    // Outside the liveness guard: no other lane of this hook needs it.
-    if ctx.amount >= 2
-        && matches!(ctx.target, CreatureRef::Player)
-        && state.side == Side::Player
-        && power_kind_live(state, PowerKind::BeaconOfHope)
-    {
-        crate::coop::beacon_of_hope(state, ctx.amount / 2);
-    }
 }
 
 /// The listener walks and the Juggernaut lane of
@@ -13520,7 +12956,6 @@ fn after_block_gained_listeners(state: &mut CombatState, ctx: &BlockGainedCtx) {
                 // target draw (`Rng.CombatTargets.NextItem`) and before the
                 // damage, inside `amount > 0 && creature == Owner &&
                 // HittableEnemies.Count != 0`. Reads no RNG.
-                crate::event_log::flash_player_power(state, PowerKind::Juggernaut);
                 crate::damage::apply_damage(
                     state,
                     CreatureRef::Player,
@@ -13655,26 +13090,7 @@ pub fn dispatch_after_preventing_block_clear(
     preventer: ListenerRef,
     _ctx: &BlockClearedCtx,
 ) {
-    let ListenerRef::Power(uid) = preventer else {
-        return;
-    };
-    let Some(kind) = state.powers.get_by_id(uid.0).map(|p| p.kind) else {
-        return;
-    };
-    if kind != PowerKind::Blur {
-        return;
-    }
-    match owner_of_listener(state, preventer) {
-        Some(CreatureRef::Player) => crate::event_log::flash_player_power(state, PowerKind::Blur),
-        Some(CreatureRef::Enemy(owner)) => {
-            crate::event_log::flash_power(state, owner, PowerKind::Blur);
-        }
-        // An ally-owned Blur cannot veto the player's clear (the owner gate in
-        // `should_clear_block` excludes it), and `flash_power` is keyed on a
-        // creature uid an ally slot does not carry. Same drop `LogCreature`
-        // makes elsewhere.
-        Some(CreatureRef::Ally(_) | CreatureRef::Nobody) | None => {}
-    }
+    let _ = (state, preventer);
 }
 
 dispatch_fold_hook!(
@@ -14040,7 +13456,6 @@ fn dispatch_after_energy_spent_body(state: &mut CombatState, amount: i32) {
     // two Orbit cards can both fire on one spend. The walk below holds
     // `&mut state.powers`, so count the firings and emit them after it,
     // before the single `gain_energy` (C# flashes then gains, per instance).
-    let mut orbit_flashes: u32 = 0;
     for uid in orbit_uids {
         if let Some(p) = state.powers.get_mut_by_id(uid.0) {
             // `counter` stores the owner's cumulative energy spent; the
@@ -14052,13 +13467,9 @@ fn dispatch_after_energy_spent_body(state: &mut CombatState, amount: i32) {
                 crate::powers::regent::orbit_triggers_on_energy_spent(new_total, prev_triggers);
             p.counter = new_total;
             if fire > 0 {
-                orbit_flashes = orbit_flashes.saturating_add(1);
                 energy_gain = energy_gain.saturating_add(p.amount.saturating_mul(fire));
             }
         }
-    }
-    for _ in 0..orbit_flashes {
-        crate::event_log::flash_player_power(state, PowerKind::Orbit);
     }
     if energy_gain > 0 {
         state.gain_energy(energy_gain);
@@ -15015,12 +14426,10 @@ fn dispatch_before_card_played_powers_body(
     // emit after the walk, before the grant, which is the same order.
     // TheSealedThrone is a plain Counter (not `IsInstanced`), so at most one
     // instance exists and one latch equals C#'s one-flash-per-listener.
-    let mut flash_sealed_throne = false;
     // C# `DanseMacabrePower.cs:26` flashes inside its own guard
     // (`cardPlay.Card.Owner.Creature == Owner && resolvedCost >= 2`),
     // independent of SpiritOfAsh sharing the same `total_block` accumulator —
     // same latch-and-emit-after-the-walk shape as `flash_sealed_throne`.
-    let mut flash_danse_macabre = false;
     // Veilpiercer (C# `VeilpiercerPower.BeforeCardPlayed`): each Ethereal card
     // the owner plays consumes one charge (`PowerCmd.Decrement(this)`); the
     // power is removed at 0 (`ShouldRemoveDueToAmount`), ending the cost-0
@@ -15093,7 +14502,6 @@ fn dispatch_before_card_played_powers_body(
                     _ => resolved_cost,
                 };
                 if cost >= 2 {
-                    flash_danse_macabre = true;
                     total_block = total_block.saturating_add(amount);
                 }
             }
@@ -15101,7 +14509,6 @@ fn dispatch_before_card_played_powers_body(
                 total_block = total_block.saturating_add(amount);
             }
             PowerKind::TheSealedThrone => {
-                flash_sealed_throne = true;
                 total_stars = total_stars.saturating_add(
                     crate::powers::regent::the_sealed_throne_stars_on_before_play(amount, true),
                 );
@@ -15147,12 +14554,6 @@ fn dispatch_before_card_played_powers_body(
             _ => {}
         }
     }
-    if flash_sealed_throne {
-        crate::event_log::flash_player_power(state, PowerKind::TheSealedThrone);
-    }
-    if flash_danse_macabre {
-        crate::event_log::flash_player_power(state, PowerKind::DanseMacabre);
-    }
     if total_stars > 0 {
         state.gain_stars(total_stars);
     }
@@ -15182,26 +14583,7 @@ fn dispatch_before_card_played_powers_body(
     // keeps it 0 at every action boundary, so no observable state carries the
     // transient flag.
     //
-    // Co-op: only the seated player's own powers and the enemy debuffs THEY
-    // applied arm (C# guards every one on the card's owner); a teammate's
-    // instance waits for their own cards.
-    let foreign: SmallVec<[std::num::NonZeroU32; 2]> = if crate::coop::has_seats(state) {
-        state
-            .powers
-            .iter()
-            .filter(|p| {
-                crate::coop::tracks_applier_seat(p.kind)
-                    && !crate::coop::applied_by_seated(state, p.id)
-            })
-            .map(|p| p.id)
-            .collect()
-    } else {
-        SmallVec::new()
-    };
     for p in &mut state.powers {
-        if foreign.contains(&p.id) {
-            continue;
-        }
         if matches!(
             p.kind,
             PowerKind::SerpentForm | PowerKind::Afterimage | PowerKind::Calamity
@@ -15665,7 +15047,6 @@ fn dispatch_before_hand_draw_arms(state: &mut CombatState, only: u16) -> u16 {
                     // order. One flash per hand draw: SpectrumShift is a Counter (a single
                     // instance), and `spectrum_total > 0` stands in for "a live instance
                     // exists", the same shape as the InfiniteBlades flash below.
-                    crate::event_log::flash_player_power(state, PowerKind::SpectrumShift);
                 }
             }
 
@@ -15681,9 +15062,6 @@ fn dispatch_before_hand_draw_arms(state: &mut CombatState, only: u16) -> u16 {
                 // creations — not once per Shiv. InfiniteBlades is a Counter (one
                 // instance), so one flash per hand draw; `> 0` stands in for "a live
                 // instance exists".
-                if infinite_blades_total > 0 {
-                    crate::event_log::flash_player_power(state, PowerKind::InfiniteBlades);
-                }
                 for _ in 0..infinite_blades_total {
                     if let Some(card) =
                         crate::lookup_card_factory().and_then(|f| f(CardId::Shiv, false))
@@ -15745,7 +15123,6 @@ fn dispatch_before_hand_draw_arms(state: &mut CombatState, only: u16) -> u16 {
                     // where the unlocked non-Basic/non-Ancient pool is non-empty — after
                     // the whole `Amount`-card batch is generated, before routing it into
                     // hand. It does not flash once per generated card.
-                    crate::event_log::flash_player_power(state, PowerKind::CallOfTheVoid);
                     for _ in 0..cotv_total {
                         let uids =
                             crate::card_effects::sample_character_cards(state, character, 1, None);
@@ -15785,7 +15162,6 @@ fn dispatch_before_hand_draw_arms(state: &mut CombatState, only: u16) -> u16 {
                     // it like SpectrumShift, and not conditioned on the pool being
                     // non-empty. Emit it before the character lookup so an empty pool still
                     // announces the trigger, as the C# does.
-                    crate::event_log::flash_player_power(state, PowerKind::HelloWorld);
                     if let Some(character) = state.player.character {
                         let uids = crate::card_effects::sample_character_common_cards(
                             state,
@@ -16140,10 +15516,8 @@ pub(crate) fn vital_spark_after_card_played(state: &mut CombatState, ctx: &CardC
     let Some(player_uid) = state.player.creature_uid else {
         return;
     };
-    for (owner_uid, amount) in owned_amounts {
-        // C# `VitalSparkPower.cs:53` flashes inside this same guard, before
-        // `PowerCmd.Apply<TaintedPower>`.
-        crate::event_log::flash_power(state, owner_uid, PowerKind::VitalSpark);
+    for (_owner_uid, amount) in owned_amounts {
+        // C# `VitalSparkPower.cs:53` applies `TaintedPower`.
         crate::card_effects::apply_power_to_creature(state, player_uid, PowerKind::Tainted, amount);
     }
 }
@@ -16168,7 +15542,6 @@ pub(crate) fn master_planner_after_card_played(state: &mut CombatState, ctx: &Ca
     // (card owner == Owner.Player, card type == Skill) and before
     // `CardCmd.ApplyKeyword(card, Sly)` — so it fires again on a card that is
     // already Sly.
-    crate::event_log::flash_player_power(state, PowerKind::MasterPlanner);
     let Some(uid) = ctx.card_uid else {
         return;
     };
@@ -16215,18 +15588,12 @@ pub(crate) fn withering_presence_after_card_played(state: &mut CombatState, _ctx
                     .powers
                     .get_by_id(pu.0)
                     .filter(|p| p.kind == PowerKind::WitheringPresence)
-                    // Co-op: only the instance that targets the card's player
-                    // (`cardPlay.Card.Owner == Target.Player`), heard once.
-                    .filter(|p| {
-                        crate::coop::actor_is_seated(state)
-                            && crate::coop::applied_by_seated(state, p.id)
-                    })
                     .map(|p| p.id)
             })?;
             Some((c.id, pid))
         })
         .collect();
-    for (cid, pid) in pairs {
+    for (_cid, pid) in pairs {
         let total = state.powers.get_by_id(pid).map_or(6, |p| p.amount).max(1);
         // Tick the cards-played countdown on the power's own `counter`.
         let played = match state.powers.get_mut_by_id(pid) {
@@ -16249,7 +15616,6 @@ pub(crate) fn withering_presence_after_card_played(state: &mut CombatState, _ctx
             crate::card_effects::spawn_wither_into_pile(state, crate::card_effects::PileKind::Hand);
         // C# `WitheringPresencePower.cs:56` flashes right after the Wither is
         // added, before `CardsLeft` resets.
-        crate::event_log::flash_power(state, CreatureUid(cid), PowerKind::WitheringPresence);
     }
 }
 
@@ -16499,7 +15865,6 @@ pub fn dispatch_after_card_played_ordered_enemy_hits(state: &mut CombatState, ct
                     None => continue,
                 };
                 if is_power && snapshot > 0 {
-                    crate::event_log::flash_player_power(state, PowerKind::Storm);
                     for _ in 0..snapshot {
                         crate::orbs::channel_orb(state, crate::orbs::Orb::Lightning);
                     }
@@ -16656,7 +16021,6 @@ pub fn dispatch_after_card_played_ordered_enemy_hits(state: &mut CombatState, ct
                 if new_counter == 3 {
                     // C# `JugglingPower.cs:45` calls `Flash()` inside
                     // `attacksPlayedThisTurn == 3` (exactly 3, not >= 3).
-                    crate::event_log::flash_player_power(state, PowerKind::Juggling);
                     clone_card_to_hand(state, card_uid, amount, false);
                 }
             }
@@ -17020,7 +16384,6 @@ fn dispatch_after_card_played_player_powers(
                     // .Remove(card, out energy) && energy > 0`, ONCE before the
                     // `energy` × `GainEnergy(1)` calls. Same armed-snapshot
                     // clause as Storm above.
-                    crate::event_log::flash_player_power(state, PowerKind::Subroutine);
                     // `energy` x `PlayerCmd.GainEnergy(1)`.
                     for _ in 0..amount.max(0) {
                         state.gain_energy(1);
@@ -17233,7 +16596,6 @@ fn dispatch_after_card_played_player_powers(
             // the Strength/Dexterity drain. Tender is applied to the PLAYER
             // (matching the `player_uid`-targeted drain below, not
             // `owner_of_listener`), so flash the player directly.
-            crate::event_log::flash_player_power(state, PowerKind::Tender);
             crate::card_effects::apply_signed_attr_power(
                 state,
                 player_uid,
@@ -17287,7 +16649,6 @@ fn dispatch_after_card_played_player_powers(
                     // `skip_next_tick` filter above reproduces — and ABOVE the
                     // `PowerCmd.Apply<StrengthPower>(.., value, ..)`, so it does
                     // not depend on `value`. One flash per armed instance.
-                    crate::event_log::flash_player_power(state, PowerKind::Monologue);
                     let delta =
                         crate::powers::regent::monologue_strength_per_card_played(per_card, true);
                     if delta > 0 {
@@ -17326,13 +16687,6 @@ pub fn dispatch_after_card_played_other_creatures(state: &mut CombatState, ctx: 
     // player plays an Attack, the owner gains `Amount` Unpowered block. The
     // seated player's own Sneaky never answers their own cards, so only the
     // teammates waiting in their seats do (GH #1004).
-    if ctx.card_type == Some(crate::cards::CardType::Attack)
-        && power_kind_live(state, PowerKind::Sneaky)
-    {
-        crate::coop::each_unseated_holder(state, PowerKind::Sneaky, |state, amount| {
-            let _ = crate::card_effects::gain_block_player_unpowered(state, amount);
-        });
-    }
 
     // Galvanic (GlobeHead act-3 spawn-power): C# `GalvanicPower`
     // (../sts2-wiki/decompiled/v0.103.2/MegaCrit.Sts2.Core.Models.Powers/GalvanicPower.cs).
@@ -17534,7 +16888,6 @@ pub fn dispatch_after_card_played_other_creatures(state: &mut CombatState, ctx: 
         for (owner_uid, amount) in oblivion_grants {
             // C# `OblivionPower.cs:52` flashes right here, inside the same
             // "was this card recorded" guard, before the Doom grant.
-            crate::event_log::flash_power(state, owner_uid, PowerKind::Oblivion);
             // C# `OblivionPower.cs:53` passes `base.Applier` (the player who
             // cast Oblivion) — thread it so Death's Door's `WasDoomAppliedThisTurn`
             // arms (`PowerReceivedEntry.Applier == player`).
@@ -17598,13 +16951,8 @@ pub fn dispatch_after_card_played_other_creatures(state: &mut CombatState, ctx: 
             // C# `StranglePower.cs:54` calls `Flash()` inside
             // `amountsForPlayedCards.Remove(cardPlay.Card, out var value)` —
             // i.e. exactly when the before-play arm had registered THIS card,
-            // which is what `p.counter >= 1` filters on above. The flash is on
-            // `base.Owner`, and `Strangle.cs:32` applies the power to
-            // `cardPlay.Target` with the player as APPLIER — so the owner is the
-            // marked ENEMY, not the player. Hence `flash_power(.., owner_uid,
-            // ..)` and not `flash_player_power`. One flash per marked enemy,
-            // matching C#'s `InstancedPerApplier` per-instance dispatch.
-            crate::event_log::flash_power(state, owner_uid, PowerKind::Strangle);
+            // which is what `p.counter >= 1` filters on above. `Strangle.cs:32`
+            // applies the power to `cardPlay.Target` with the player as applier.
             crate::damage::apply_damage(
                 state,
                 CreatureRef::Player,
@@ -17676,16 +17024,14 @@ pub fn dispatch_after_card_played_other_creatures(state: &mut CombatState, ctx: 
 /// No owner check: a co-op teammate's Midnights get cheaper too, and so do
 /// ours when they exhaust (GH #1004). Their piles wait in `state.allies`.
 pub(crate) fn reduce_midnight_costs_v0111(state: &mut CombatState) {
-    let midnights: SmallVec<[CardUid; 4]> = std::iter::once(&state.player)
-        .chain(state.allies.iter())
-        .flat_map(|p| {
-            p.draw
-                .iter()
-                .chain(p.hand.iter())
-                .chain(p.discard.iter())
-                .chain(p.exhaust.iter())
-                .chain(p.play.iter())
-        })
+    let midnights: SmallVec<[CardUid; 4]> = state
+        .player
+        .draw
+        .iter()
+        .chain(state.player.hand.iter())
+        .chain(state.player.discard.iter())
+        .chain(state.player.exhaust.iter())
+        .chain(state.player.play.iter())
         .copied()
         .filter(|u| {
             state
@@ -17720,7 +17066,7 @@ pub(crate) fn reduce_midnight_costs_v0111(state: &mut CombatState) {
 /// counts none, and a copy of one already in combat carries the original's
 /// count, which is all of them.
 pub fn midnight_entered_combat_v0111(state: &mut CombatState, uid: CardUid) {
-    let total = i32::try_from(crate::coop::cards_exhausted_this_combat(state)).unwrap_or(i32::MAX);
+    let total = i32::try_from(state.combat_log.cards_exhausted_this_combat).unwrap_or(i32::MAX);
     let Some(c) = state.cards.get(uid.0.get() as usize - 1) else {
         return;
     };
@@ -17786,18 +17132,6 @@ pub fn dispatch_after_card_exhausted(
     // see [`after_card_exhausted_card_listeners`].
 
     // Event log (C# `CardExhaustedEntry`) at the same single funnel.
-    if crate::event_log::armed(state) {
-        if let Some(card) = ctx.card_id {
-            let upgraded = ctx
-                .card_uid
-                .and_then(|u| state.cards.get(u.0.get() as usize - 1))
-                .is_some_and(|c| c.upgraded);
-            crate::event_log::record(
-                state,
-                crate::event_log::EventLogEntry::CardExhausted { card, upgraded },
-            );
-        }
-    }
 
     // ── Read-only listener walk ─────────────────────────────────────────
     // Listener bodies are `() -> ()` no-ops at this pin (`noop_hook!`). Perf
@@ -17964,18 +17298,6 @@ pub fn dispatch_after_card_discarded(state: &mut CombatState, ctx: &CardCtx) {
         state.combat_log.cards_discarded_this_turn.saturating_add(1);
 
     // Event log (C# `CardDiscardedEntry`) at the same single funnel.
-    if crate::event_log::armed(state) {
-        if let Some(card) = ctx.card_id {
-            let upgraded = ctx
-                .card_uid
-                .and_then(|u| state.cards.get(u.0.get() as usize - 1))
-                .is_some_and(|c| c.upgraded);
-            crate::event_log::record(
-                state,
-                crate::event_log::EventLogEntry::CardDiscarded { card, upgraded },
-            );
-        }
-    }
 
     // ── Read-only listener walk ─────────────────────────────────────────
     // Perf (sts2-rs-05mjm / #51): `after_card_discarded` is a `noop_hook!` no-op
@@ -18056,9 +17378,6 @@ pub fn dispatch_before_turn_end_pass(
     pass: TurnEndPass,
 ) {
     dispatch_before_turn_end_seated(state, ctx, pass);
-    crate::coop::seat_pass(state, ctx, |state, ctx| {
-        dispatch_before_turn_end_seated(state, ctx, pass);
-    });
 }
 
 /// Whether `kind`'s turn-end arm is a `BeforeSideTurnEndEarly` override
@@ -18067,9 +17386,7 @@ const fn is_before_turn_end_early(kind: PowerKind) -> bool {
     matches!(kind, PowerKind::Plating | PowerKind::Regen)
 }
 
-/// [`dispatch_before_turn_end_pass`] for the seated player (and, outside a
-/// co-op seat pass, the enemies). Co-op teammates hear it in
-/// [`crate::coop::seat_pass`].
+/// [`dispatch_before_turn_end_pass`] for the player and enemies.
 fn dispatch_before_turn_end_seated(state: &mut CombatState, ctx: &TurnSideCtx, pass: TurnEndPass) {
     power_hook_dispatch(state, PowerHook::BeforeTurnEnd, |state| {
         if !state
@@ -18312,7 +17629,7 @@ fn creature_power_amount_le(
     let uid = match owner {
         CreatureRef::Enemy(uid) => Some(uid),
         CreatureRef::Player => state.player.creature_uid,
-        CreatureRef::Ally(_) | CreatureRef::Nobody => None,
+        CreatureRef::Nobody => None,
     };
     let Some(uid) = uid else { return false };
     crate::creature_by_id(&state.creatures, uid.0).is_some_and(|c| {
@@ -18459,7 +17776,6 @@ fn shriek_stun_below_threshold(state: &mut CombatState, creature_uid: CreatureUi
         return false;
     }
     // C# `ShriekPower.cs:29` flashes inside this same guard, before the stun.
-    crate::event_log::flash_power(state, creature_uid, PowerKind::Shriek);
     // `PowerCmd.Remove(this)`.
     state.powers.retain(|p| p.id != shriek_pid);
     for c in &mut state.creatures {
@@ -18572,7 +17888,6 @@ fn tick_flutter_and_maybe_stun(state: &mut CombatState, creature_uid: CreatureUi
         // decrement, before the stun. Read the power's owner from the
         // creature we already have in hand rather than `flutter_pid`, which
         // is about to be retained-out below.
-        crate::event_log::flash_power(state, creature_uid, PowerKind::Flutter);
         // (1) Remove the depleted Counter power.
         state.powers.retain(|p| p.id != flutter_pid);
         for c in &mut state.creatures {
@@ -18729,9 +18044,6 @@ fn is_after_turn_end_late_listener(state: &CombatState, listener: ListenerRef) -
 /// relic `after_turn_end` bus.
 pub fn dispatch_after_turn_end_late(state: &mut CombatState, ctx: &TurnSideCtx) {
     dispatch_after_turn_end_late_seated(state, ctx);
-    crate::coop::seat_pass(state, ctx, |state, ctx| {
-        dispatch_after_turn_end_late_seated(state, ctx);
-    });
 }
 
 fn dispatch_after_turn_end_late_seated(state: &mut CombatState, ctx: &TurnSideCtx) {
@@ -18779,13 +18091,9 @@ fn dispatch_after_turn_end_late_seated(state: &mut CombatState, ctx: &TurnSideCt
 #[inline(always)]
 pub fn dispatch_after_turn_end(state: &mut CombatState, ctx: &TurnSideCtx) {
     dispatch_after_turn_end_seated(state, ctx);
-    crate::coop::seat_pass(state, ctx, |state, ctx| {
-        dispatch_after_turn_end_seated(state, ctx);
-    });
 }
 
-/// [`dispatch_after_turn_end`] for the seated player (and, outside a co-op seat pass,
-/// the enemies). Co-op teammates hear it in [`crate::coop::seat_pass`].
+/// [`dispatch_after_turn_end`] for the player and enemies.
 fn dispatch_after_turn_end_seated(state: &mut CombatState, ctx: &TurnSideCtx) {
     power_hook_dispatch(state, PowerHook::AfterTurnEnd, |state| {
         dispatch_after_turn_end_body(state, ctx);
@@ -18849,7 +18157,6 @@ fn dispatch_after_turn_end_body(state: &mut CombatState, ctx: &TurnSideCtx) {
         ctx.side == Side::Player && power_kind_live(state, PowerKind::ConsumingShadow);
     // The enemies' sleep ticks (Slumber, Asleep): once, never in a co-op seat pass.
     let sleep_live = ctx.side == Side::Enemy
-        && !state.coop.seat_pass
         && (power_kind_live(state, PowerKind::Slumber)
             || power_kind_live(state, PowerKind::Asleep));
     if dark_embrace_live
@@ -19186,13 +18493,9 @@ const ON_TURN_END_ENEMY_SIDE_KINDS: crate::PowerKindSet = crate::PowerKindSet::f
 #[inline(always)]
 pub fn dispatch_before_side_turn_start(state: &mut CombatState, ctx: &TurnSideCtx) {
     dispatch_before_side_turn_start_seated(state, ctx);
-    crate::coop::seat_pass(state, ctx, |state, ctx| {
-        dispatch_before_side_turn_start_seated(state, ctx);
-    });
 }
 
-/// [`dispatch_before_side_turn_start`] for the seated player (and, outside a co-op seat pass,
-/// the enemies). Co-op teammates hear it in [`crate::coop::seat_pass`].
+/// [`dispatch_before_side_turn_start`] for the player and enemies.
 fn dispatch_before_side_turn_start_seated(state: &mut CombatState, ctx: &TurnSideCtx) {
     power_hook_dispatch(state, PowerHook::BeforeSideTurnStart, |state| {
         let effects = collect_before_side_turn_start(state, ctx);
@@ -19289,13 +18592,6 @@ pub fn dispatch_after_side_turn_start_allies(state: &mut CombatState, ctx: &Turn
             collect_after_side_turn_start_owned(state, ctx, Some(SideTurnStartOwners::Allies));
         apply_effects(state, &effects);
     });
-    crate::coop::seat_pass(state, ctx, |state, ctx| {
-        power_hook_dispatch(state, PowerHook::AfterSideTurnStart, |state| {
-            let effects =
-                collect_after_side_turn_start_owned(state, ctx, Some(SideTurnStartOwners::Allies));
-            apply_effects(state, &effects);
-        });
-    });
 }
 
 /// The `Enemies` half of [`dispatch_after_side_turn_start`]: every enemy's
@@ -19331,7 +18627,6 @@ fn dispatch_after_side_turn_start_enemies_body(state: &mut CombatState, ctx: &Tu
     // present_kinds lane gate (perf): no live Sandpit ⇒ nothing to tick.
     // Enemy-owned: never re-run in a co-op seat pass.
     if ctx.side == Side::Enemy
-        && !state.coop.seat_pass
         && power_kind_live(state, PowerKind::Sandpit)
     {
         let sandpits: SmallVec<[(PowerUid, CreatureUid); 2]> = state
@@ -19360,38 +18655,21 @@ fn dispatch_after_side_turn_start_enemies_body(state: &mut CombatState, ctx: &Tu
             .flatten()
             .collect();
         for (pu, _owner) in sandpits {
-            // The player this instance targets (co-op; seat 0 solo).
-            let target = crate::coop::seat_of_power(state, pu.0);
             let mut expired = false;
             if let Some(pow) = state.powers.get_mut_by_id(pu.0) {
                 pow.amount = pow.amount.saturating_sub(1);
                 expired = pow.amount <= 0;
             }
             if expired {
-                // Counter removal at 0 (C# `PowerCmd.Decrement`).
                 state.powers.retain(|p| p.id != pu.0);
                 for c in &mut state.creatures {
                     c.powers.retain(|u| u.0 != pu.0);
                 }
-                // `AfterRemoved`: kill the (alive) player. The owner is
-                // alive by construction of the walk above; a dead player
-                // can't be re-killed.
-                //
-                // NO death-prevention ladder here, deliberately:
-                // `SandpitPower.AfterRemoved` calls
-                // `CreatureCmd.Kill(creature, force: true)`
-                // (`SandpitPower.cs:122`), and `force` short-circuits the
-                // `Hook.ShouldDie` call at `CreatureCmd.cs:505`. A forced kill
-                // is unpreventable — Fairy and LizardTail do not get a vote.
-                // Contrast the damage path above and the Gambit path, which
-                // both use the UNFORCED `Kill` and therefore do.
-                crate::coop::with_seat(state, target, |state| {
-                    if state.player.current_hp > 0 {
-                        state.player.current_hp = 0;
-                        state.sync_creature_current_hp_from_player();
-                        let _ = crate::coop::seated_player_died(state);
-                    }
-                });
+                if state.player.current_hp > 0 {
+                    state.player.current_hp = 0;
+                    state.sync_creature_current_hp_from_player();
+                    crate::combat_loop::kill_player_now(state);
+                }
             }
         }
     }
@@ -19700,7 +18978,6 @@ fn after_shuffle_stratagem_post_walk(state: &mut CombatState) {
     // `player == base.Owner.Player` guard (implicitly satisfied by
     // `amount > 0` above) — BEFORE the `CardSelectCmd.FromCombatPile` call,
     // with no check on the draw pile or any pending choice.
-    crate::event_log::flash_player_power(state, PowerKind::Stratagem);
     if state.player.draw.is_empty() || state.pending_choice.is_some() {
         return;
     }
@@ -19833,7 +19110,6 @@ pub fn dispatch_after_orb_evoked(
         // `targets.is_empty()` early return above makes that case an UNDER-fire
         // here (the WraithForm deviation class); the target list is the evoke's
         // own, so it is empty only when the evoke hit nothing at all.
-        crate::event_log::flash_player_power(state, PowerKind::Thunder);
         for &t in &targets {
             let alive = state
                 .creatures
@@ -19913,7 +19189,6 @@ pub fn dispatch_after_power_applied(state: &mut CombatState, ctx: &PowerAppliedC
                 // applier == Owner && power is VulnerablePower`, before the
                 // draw. Both outer guards are already applied above; the
                 // `draw_count > 0` gate stands in for "a live Vicious exists".
-                crate::event_log::flash_player_power(state, PowerKind::Vicious);
                 crate::cards::draw_via_state(state, draw_count);
             }
         }
@@ -19979,7 +19254,6 @@ pub fn dispatch_after_power_applied(state: &mut CombatState, ctx: &PowerAppliedC
                     // `timesPoisoned >= 3`, after the `applier == Owner &&
                     // amount > 0 && power is PoisonPower` guards and before the
                     // AoE damage. It does NOT flash on the 1st/2nd poison.
-                    crate::event_log::flash_player_power(state, PowerKind::Outbreak);
                     // C# sets `timesPoisoned %= 3` AFTER the awaited damage
                     // (OutbreakPower.cs:42-48), so the counter stays >= 3 while
                     // the hit resolves: a Poison applied inside it (a kill's
@@ -20094,7 +19368,6 @@ fn sleight_of_flesh_react(
         }
         // C# `SleightOfFleshPower.cs:25` flashes inside this same
         // guard, before the Damage call.
-        crate::event_log::flash_player_power(state, PowerKind::SleightOfFlesh);
         crate::damage::apply_damage(
             state,
             CreatureRef::Player,
@@ -20835,24 +20108,6 @@ mod tests {
     /// Bead sts2-rs-5if (VTHIN-2) extended this from "ally segment only"
     /// to the full three-side walk; the test below exercises the enemy
     /// segment directly.
-    #[test]
-    fn iter_power_listeners_includes_ally_powers() {
-        let mut state = CombatState::default();
-        state.player.powers.push(power_uid(1));
-
-        let mut ally = PlayerCombatState::default();
-        ally.powers.push(power_uid(2));
-        ally.powers.push(power_uid(3));
-        state.allies.push(ally);
-
-        let yielded: Vec<ListenerRef> = iter_power_listeners(&state).collect();
-        assert_eq!(yielded.len(), 3);
-        // Player listener first, then ally listeners in declaration order.
-        assert_eq!(yielded[0], ListenerRef::Power(power_uid(1)));
-        assert_eq!(yielded[1], ListenerRef::Power(power_uid(2)));
-        assert_eq!(yielded[2], ListenerRef::Power(power_uid(3)));
-    }
-
     /// **VTHIN-2 enemy walk:** an enemy creature with a Vulnerable power
     /// shows up in `iter_power_listeners` after primary player + ally
     /// powers, in `enemy_uids` order, with each enemy's powers in
@@ -20866,11 +20121,6 @@ mod tests {
         let mut state = CombatState::default();
         // Primary player has one power.
         state.player.powers.push(power_uid(1));
-
-        // One ally with one power.
-        let mut ally = PlayerCombatState::default();
-        ally.powers.push(power_uid(2));
-        state.allies.push(ally);
 
         // Two enemies; the first has TWO powers, the second has one. The
         // bead spec's "1 enemy with 2 powers" case is the inner ordering
@@ -20914,13 +20164,12 @@ mod tests {
             .push(CreatureUid(NonZeroU32::new(102).unwrap()));
 
         let yielded: Vec<ListenerRef> = iter_power_listeners(&state).collect();
-        assert_eq!(yielded.len(), 5);
-        // Player → ally → enemy1 power[0] → enemy1 power[1] → enemy2 power[0].
+        assert_eq!(yielded.len(), 4);
+        // Player → enemy1 power[0] → enemy1 power[1] → enemy2 power[0].
         assert_eq!(yielded[0], ListenerRef::Power(power_uid(1)));
-        assert_eq!(yielded[1], ListenerRef::Power(power_uid(2)));
-        assert_eq!(yielded[2], ListenerRef::Power(power_uid(10)));
-        assert_eq!(yielded[3], ListenerRef::Power(power_uid(11)));
-        assert_eq!(yielded[4], ListenerRef::Power(power_uid(20)));
+        assert_eq!(yielded[1], ListenerRef::Power(power_uid(10)));
+        assert_eq!(yielded[2], ListenerRef::Power(power_uid(11)));
+        assert_eq!(yielded[3], ListenerRef::Power(power_uid(20)));
     }
 
     /// **VTHIN-2 multiplicative arm:** with a single enemy carrying a
@@ -22130,7 +21379,7 @@ mod tests {
     #[test]
     fn power_amount_ctx_new_wires_fields_in_correct_order() {
         let applier = Some(CreatureRef::Player);
-        let target = CreatureRef::Ally(2);
+        let target = CreatureRef::Player;
         let ctx = PowerAmountCtx::new(applier, target, PowerKind::Strength, 7);
         assert_eq!(ctx.applier, applier, "applier slot");
         assert_eq!(ctx.target, target, "target slot");
@@ -22654,7 +21903,6 @@ mod tests {
         // ForegoneConclusion Amount=2, exactly 2 cards in draw: `sorted.len()
         // <= take` so the auto-take fast path fires (no surfaced choice).
         let (mut state, power_uid) = state_with_player_power(PowerKind::ForegoneConclusion, 2);
-        state.player.deferred_draw_order = true;
         let mut uids = Vec::new();
         for i in 0..2u32 {
             let uid = crate::CardUid::new(i + 1).expect("nz");
@@ -25083,9 +24331,6 @@ mod tests {
             applier: None,
             skip_next_tick: false,
         });
-        let mut ally = crate::PlayerCombatState::default();
-        ally.powers.push(a_uid);
-        state.allies.push(ally);
 
         // Enemy with one power.
         let e_uid = power_uid(3);
@@ -25118,10 +24363,6 @@ mod tests {
         assert_eq!(
             owner_of_listener(&state, ListenerRef::Power(p_uid)),
             Some(CreatureRef::Player)
-        );
-        assert_eq!(
-            owner_of_listener(&state, ListenerRef::Power(a_uid)),
-            Some(CreatureRef::Ally(0))
         );
         assert_eq!(
             owner_of_listener(&state, ListenerRef::Power(e_uid)),
@@ -33868,7 +33109,7 @@ mod power_kind_mask_drift {
         amount: i32,
         counter: i32,
         round: u16,
-        armed: bool,
+        _armed: bool,
     ) -> CombatState {
         let one = NonZeroU32::new(1).unwrap();
         let mut state = CombatState {
@@ -33921,7 +33162,6 @@ mod power_kind_mask_drift {
             ai: None,
         });
         state.enemy_uids.push(enemy());
-        state.combat_log.event_log.set_recording(armed);
         state
     }
 
@@ -35338,10 +34578,7 @@ mod power_hook_liveness {
                                         }
                                         answered |= run_body(hook, &mut probe, p);
                                     }
-                                    let changed = answered
-                                        || probe != state
-                                        || probe.combat_log.event_log.rows()
-                                            != state.combat_log.event_log.rows();
+                                    let changed = answered || probe != state;
                                     if live {
                                         acted[hook as usize] += usize::from(changed);
                                     } else {
@@ -35375,7 +34612,7 @@ mod power_hook_liveness {
 
     /// A player (50 HP, mirror creature) facing one enemy (uid 1, 40 HP) on
     /// the player's turn, event log armed or not. Returns the player's uid.
-    fn combat(armed: bool) -> (CombatState, CreatureUid) {
+    fn combat(_armed: bool) -> (CombatState, CreatureUid) {
         let mut state = CombatState::default();
         state.player.current_hp = 50;
         state.player.max_hp = 50;
@@ -35394,7 +34631,6 @@ mod power_hook_liveness {
         state.enemy_uids.push(enemy());
         let player = state.init_player_creature();
         state.side = Side::Player;
-        state.combat_log.event_log.set_recording(armed);
         (state, player)
     }
 
@@ -35864,14 +35100,6 @@ mod owner_scoped_power_folds {
             parties.push(CreatureRef::Enemy(CreatureUid(id(MIRROR))));
         }
 
-        if rng.coin() {
-            let mut ally = PlayerCombatState::default();
-            for uid in random_powers(&mut state, rng, kinds) {
-                ally.powers.push(uid);
-            }
-            state.allies.push(ally);
-            parties.push(CreatureRef::Ally(0));
-        }
 
         for n in 2..=2 + rng.below(3) {
             let mut powers = random_powers(&mut state, rng, kinds);

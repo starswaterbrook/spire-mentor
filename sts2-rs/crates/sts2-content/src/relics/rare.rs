@@ -567,13 +567,6 @@ fn listener_white_beast_statue(
 /// to the rest-site option list if not already present. Mirrors Python
 /// `sts2-rl-agent@01c094d:sts2_env/relics/rare.py::Shovel`:
 ///
-/// ```python
-/// def modify_rest_site_options(self, owner, options, run_state):
-///     if not any(getattr(option, "option_id", "") == "DIG" for option in options):
-///         options.append(DigOption(owner))
-///     return options
-/// ```
-///
 /// The Python `is_allowed` act-3-chest gate is out of scope at this
 /// pin (no act/map run-loop yet); the relic is treated as always
 /// available once obtained. Ownership-gated. Bead `sts2-rs-yye7d`.

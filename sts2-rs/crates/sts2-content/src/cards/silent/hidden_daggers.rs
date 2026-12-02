@@ -54,7 +54,13 @@ pub(crate) fn play_hidden_daggers(
                 original.iter().take(discard_count).copied().collect();
             // The Shivs wait behind every Sly auto-play, including a Sly
             // select the player answers first (GH #1131).
-            let then = sts2_core::LoopThen::Call(spawn_hidden_dagger_shivs_packed, hd.0.get());
+            let then = sts2_core::LoopThen::Call(
+                sts2_core::continuation::LoopCallback::new(
+                    "continuation/hidden_daggers",
+                    spawn_hidden_dagger_shivs_packed,
+                ),
+                hd.0.get(),
+            );
             let _ =
                 sts2_core::card_effects::discard_hand_cards_then(state, &to_discard, Some(then));
         }
@@ -94,7 +100,7 @@ pub(crate) fn play_hidden_daggers(
 
 /// [`spawn_hidden_dagger_shivs`] as a Sly-loop follow-up; `hd` is the Hidden
 /// Daggers card's uid.
-fn spawn_hidden_dagger_shivs_packed(state: &mut CombatState, hd: u32) {
+pub(crate) fn spawn_hidden_dagger_shivs_packed(state: &mut CombatState, hd: u32) {
     let Some(upgrade_source) = sts2_core::CardUid::new(hd) else {
         return;
     };

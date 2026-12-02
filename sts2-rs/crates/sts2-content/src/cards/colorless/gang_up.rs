@@ -34,21 +34,7 @@ pub(crate) fn preview_gang_up(
                 .find(|(uid, _)| *uid == t)
                 .map_or(0, |(_, n)| *n)
         };
-        // A teammate seat's own hits ride with their seat (`allies[i]`), their
-        // Osty's with their stashed turn log.
-        let teammates: u32 = state
-            .allies
-            .iter()
-            .map(|a| on(&a.powered_hits_by_target_this_turn))
-            .chain(
-                state
-                    .coop
-                    .stash
-                    .iter()
-                    .map(|s| on(&s.combat_log.osty_powered_hits_by_target_this_turn)),
-            )
-            .sum();
-        on(&state.combat_log.osty_powered_hits_by_target_this_turn).saturating_add(teammates)
+        on(&state.combat_log.osty_powered_hits_by_target_this_turn)
     });
     5 + extra.saturating_mul(i32::try_from(hits).unwrap_or(i32::MAX))
 }

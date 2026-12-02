@@ -156,7 +156,7 @@ pub const MERCHANT_COLORLESS_CARD_RARITIES: [RewardRarity; 2] =
 /// `sts2_content::relics::RelicRarity` because the workspace dep
 /// direction is `content → core`. The `s8jgx`-chain
 /// content-side roller will provide a `From` conversion when it lands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, sts2env_derive::CausalHash)]
 pub enum ShopRelicRarity {
     /// `RelicRarity.COMMON`. Base price [`RELIC_BASE_COST_COMMON`].
     Common,
@@ -170,7 +170,7 @@ pub enum ShopRelicRarity {
 
 /// Shop-potion rarity bucket. Mirrors Python's `PotionRarity`. Locally
 /// defined for the same dep-direction reason as [`ShopRelicRarity`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, sts2env_derive::CausalHash)]
 pub enum ShopPotionRarity {
     /// `PotionRarity.COMMON`. Base price [`POTION_DEFAULT_BASE_COST`].
     Common,
@@ -298,7 +298,7 @@ pub fn merchant_price_with_modifiers(relics: &[crate::relics::RelicId], base_pri
 /// `card` is the concrete in-run [`crate::cards::Card`] instance
 /// rolled at inventory generation; downstream purchase action moves
 /// the card POD onto [`crate::runstate::RunState::master_deck`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct ShopCardEntry {
     /// Rolled rarity bucket the card came from. Mirrors Python
     /// `ShopCardEntry.rarity`.
@@ -327,7 +327,7 @@ pub struct ShopCardEntry {
 
 /// One relic-slot entry. Mirrors Python's `@dataclass ShopRelicEntry`
 /// (`shop.py:135-139`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, sts2env_derive::CausalHash)]
 pub struct ShopRelicEntry {
     /// Rolled rarity bucket. Mirrors Python `ShopRelicEntry.relic_rarity`.
     pub relic_rarity: ShopRelicRarity,
@@ -340,7 +340,7 @@ pub struct ShopRelicEntry {
 
 /// One potion-slot entry. Mirrors Python's `@dataclass
 /// ShopPotionEntry` (`shop.py:142-146`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, sts2env_derive::CausalHash)]
 pub struct ShopPotionEntry {
     /// Rolled rarity bucket. Mirrors Python `ShopPotionEntry.potion_rarity`.
     pub potion_rarity: ShopPotionRarity,
@@ -364,7 +364,7 @@ pub struct ShopPotionEntry {
 ///   1 [`ShopRelicRarity::Shop`]-pool).
 /// - 3 potions ([`MERCHANT_POTION_COUNT`]).
 /// - 1 remove-card slot (`removal_cost` + `removal_used`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct ShopInventory {
     /// 5-card character row. Mirrors Python `ShopInventory.cards`.
     pub cards: Vec<ShopCardEntry>,
@@ -806,7 +806,7 @@ pub fn purchase_card_removal(
 /// rows — the SAME index space [`buy_card`] takes — so
 /// `do_shop_buy_card` can hand the just-bought index straight to the
 /// restock callback.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub enum ShopSlot {
     /// A card slot (unified character-then-colorless index).
     Card(usize),

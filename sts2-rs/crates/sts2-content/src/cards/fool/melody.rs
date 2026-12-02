@@ -141,7 +141,10 @@ pub(crate) fn autoplay_list(state: &mut CombatState, cards: &[CardUid]) {
         sts2_core::combat_loop::auto_play_specific_card_from_discard(state, uid, false);
         if let Some(resume) = state.pending_autoplay_resume.as_mut() {
             resume.continuation = Some(sts2_core::AutoPlayLoopCont {
-                resume_fn: autoplay_list_resume,
+                resume_fn: sts2_core::continuation::AutoplayCallback::new(
+                    "continuation/melody",
+                    autoplay_list_resume,
+                ),
                 iters: 0,
                 uids: cards[i + 1..].iter().copied().collect(),
                 force_exhaust: false,
@@ -152,7 +155,7 @@ pub(crate) fn autoplay_list(state: &mut CombatState, cards: &[CardUid]) {
     }
 }
 
-fn autoplay_list_resume(state: &mut CombatState, cont: &sts2_core::AutoPlayLoopCont) {
+pub(crate) fn autoplay_list_resume(state: &mut CombatState, cont: &sts2_core::AutoPlayLoopCont) {
     autoplay_list(state, &cont.uids);
 }
 

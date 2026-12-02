@@ -12,9 +12,7 @@ pub(crate) fn play_outrage(state: &mut CombatState, target: Option<CreatureUid>)
     let t = target.expect("Outrage: Enemy-targeted");
     let _ = deal_damage_player_to_enemy(state, t, current_damage(state));
     if let Some(template) = sts2_core::card_effects::resolving_card_inst(state).copied() {
-        sts2_core::coop::every_player(state, |state| {
-            let _ = spawn_card_into_pile(state, template, PileKind::Discard);
-        });
+        let _ = spawn_card_into_pile(state, template, PileKind::Discard);
     }
     EffectResult::Resolved
 }

@@ -66,7 +66,7 @@ pub const ORB_SLOTS_INLINE: usize = 10;
 /// A single orb instance carried by [`OrbSlots`]. `Empty` is the
 /// canonical "slot is exposed but unfilled" marker used by the parity
 /// exporter so the slot count is observable from the bridge dict.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, sts2env_derive::CausalHash)]
 pub enum Orb {
     Empty,
     Lightning,
@@ -134,7 +134,7 @@ pub const MAX_ORB_SLOTS: usize = 10;
 
 /// Per-player orb slot collection. Inline-sized to [`ORB_SLOTS_INLINE`]
 /// so the common 3..6 slot range avoids the heap.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct OrbSlots {
     /// Active orbs in channel order (front = oldest). `Empty` entries
     /// represent exposed-but-unfilled slots; the FIFO `channel` path
@@ -280,7 +280,7 @@ impl OrbSlots {
 /// Discriminant for orb kinds without the `Dark { stored }` /
 /// `Glass { current_passive }` payload. Stable equality key used by
 /// [`OrbSlots::count_kind`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, sts2env_derive::CausalHash)]
 pub enum OrbKind {
     Empty,
     Lightning,
@@ -355,11 +355,6 @@ pub fn focus_scaled(base: i32, focus: i32) -> i32 {
 /// `FrostOrb.Passive` / `Evoke`, `FrostOrb.cs:39-49,57-65`).
 fn frost_block(state: &mut CombatState, amount: i32) {
     gain_block_player_unpowered(state, amount);
-    if state.player_power_amount(PowerKind::Hibernate) > 0 {
-        crate::coop::each_other_player(state, |state| {
-            gain_block_player_unpowered(state, amount);
-        });
-    }
 }
 
 /// Additive bonus applied to a **Lightning** orb's passive/evoke value
@@ -489,12 +484,6 @@ pub fn channel_orb(state: &mut CombatState, orb: Orb) {
     // Event log (C# `OrbChanneledEntry`). Recorded AFTER the belt write so an
     // overflow evoke's row (and its damage) precedes the channel that caused
     // it, matching the order the game's log shows.
-    crate::event_log::record(
-        state,
-        crate::event_log::EventLogEntry::OrbChanneled {
-            orb: OrbKind::of(&orb),
-        },
-    );
     // Bead `sts2-rs-7y9vg`: combat-wide counter feeding Voltaic's C#
     // `CalculatedVar` (`History.OfType<OrbChanneledEntry>.Count(...)`).
     if matches!(orb, Orb::Lightning) {
@@ -668,12 +657,6 @@ fn resolve_evoke(state: &mut CombatState, orb: Orb) -> SmallVec<[CreatureUid; 4]
     // Frost or Plasma evoke deals none, so without this row the belt emptying
     // is invisible. Recorded before the effect so the evoke's own damage rows
     // follow it.
-    crate::event_log::record(
-        state,
-        crate::event_log::EventLogEntry::OrbEvoked {
-            orb: OrbKind::of(&orb),
-        },
-    );
     let focus = focus_bonus(state);
     let mut targets: SmallVec<[CreatureUid; 4]> = SmallVec::new();
     match orb {

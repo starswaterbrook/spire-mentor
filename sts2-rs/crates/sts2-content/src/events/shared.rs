@@ -260,13 +260,26 @@ pub const ABYSSAL_BATHS_ABSTAIN_HEAL: i32 = 10;
 
 fn abyssal_baths_immerse(state: &mut RunState) -> EventOutcome {
     state.gain_max_hp(ABYSSAL_BATHS_MAX_HP_GAIN);
-    let dmg = state.lose_hp(ABYSSAL_BATHS_INITIAL_DAMAGE);
-    // Python returns finished=False with linger/exit_baths next_options;
-    // single-page framework collapses to finished. Linger loop lands
-    // in `6ynt.4.multi-page`.
-    EventOutcome::finished(format!(
-        "+{ABYSSAL_BATHS_MAX_HP_GAIN} Max HP, took {dmg} damage."
-    ))
+    let dmg = state.lose_hp(ABYSSAL_BATHS_INITIAL_DAMAGE + i32::from(state.event_state.page));
+    state.event_state.page = state.event_state.page.saturating_add(1);
+    EventOutcome {
+        finished: false,
+        description: format!("+{ABYSSAL_BATHS_MAX_HP_GAIN} Max HP, took {dmg} damage."),
+        effects: Vec::new(),
+    }
+}
+
+fn abyssal_baths_exit(_: &mut RunState) -> EventOutcome {
+    EventOutcome::finished("Left the baths.".to_owned())
+}
+
+fn abyssal_baths_options(state: &RunState, spec: &EventSpec) -> Vec<EventOptionInfo> {
+    let options = if state.event_state.page == 0 {
+        &spec.options[..2]
+    } else {
+        &spec.options[2..]
+    };
+    default_option_info_from_spec(state, &EventSpec { options, ..*spec })
 }
 
 fn abyssal_baths_abstain(state: &mut RunState) -> EventOutcome {
@@ -301,6 +314,26 @@ const ABYSSAL_BATHS_OPTIONS: &[EventOptionSpec] = &[
         title_vars_fn: None,
         handler: abyssal_baths_abstain,
     },
+    EventOptionSpec {
+        option_id: "linger",
+        loc_key: "ABYSSAL_BATHS.pages.ALL.options.LINGER",
+        default_label: "Linger",
+        default_description: "Gain Max HP and take increasing damage",
+        default_vars: &[],
+        vars_fn: None,
+        title_vars_fn: None,
+        handler: abyssal_baths_immerse,
+    },
+    EventOptionSpec {
+        option_id: "exit_baths",
+        loc_key: "ABYSSAL_BATHS.pages.ALL.options.EXIT_BATHS",
+        default_label: "Exit Baths",
+        default_description: "Leave the baths",
+        default_vars: &[],
+        vars_fn: None,
+        title_vars_fn: None,
+        handler: abyssal_baths_exit,
+    },
 ];
 
 /// `AbyssalBaths` spec. Pin: `shared.py:298`.
@@ -308,7 +341,7 @@ pub const ABYSSAL_BATHS: EventSpec = EventSpec {
     id: EventId::AbyssalBaths,
     python_name: "AbyssalBaths",
     is_allowed: always_allowed,
-    generate_options: default_option_info_from_spec,
+    generate_options: abyssal_baths_options,
     options: ABYSSAL_BATHS_OPTIONS,
 };
 
@@ -597,11 +630,7 @@ fn battleworn_setting_3(state: &mut RunState) -> EventOutcome {
 ///   roll the rarity on the rewards stream, then obtain the next front
 ///   relic of that rarity. v0.111.0 offers that same relic as a
 ///   `RelicReward` instead (`BattlewornDummy.cs:85-88,114`), see the body.
-///
-/// **Approximation (Setting3):** C# `PullFromFront` filters `_ => true`
-/// (no owned-skip), whereas [`RunState::pop_relic_from_grab_bag`] skips
-/// already-owned relics — immaterial here (only BurningBlood is owned and
-/// it is not in the common bucket). Bead `sts2-rs-ck9z6`.
+
 pub fn battleworn_dummy_resume(
     state: &mut RunState,
     setting: BattlewornDummySetting,
@@ -643,20 +672,11 @@ pub fn battleworn_dummy_resume(
             // v0.113.0: `PullNextRelicFromFront(Owner, base.Rng)` — read #1 of
             // the event stream (Setting 3 draws nothing else from it).
             let rarity = super::event_relic_rarity(state, BATTLEWORN_DUMMY_STREAM, 0);
-            if let Some(id) = state.pop_relic_from_grab_bag(rarity) {
-                if state.game_version >= sts2_core::GameVersion::V0_111_0 {
-                    // v0.111.0: the relic is OFFERED (`new RelicReward(relic,
-                    // Owner)` into `RewardsCmd.OfferCustom`) instead of
-                    // `RelicCmd.Obtain` — same pull, but the player may skip
-                    // it (decomp BattlewornDummy.cs:85-88,114). It rides the
-                    // PickRelicReward/SkipRelic surface like every other
-                    // event-combat relic offer (`grant_event_combat_outcome`),
-                    // even under `direct_event_relic_grant`, where the run
-                    // loop then takes it with the rest of the reward set.
-                    state.offer_relic_rewards(id, 1);
-                } else {
-                    state.grant_event_relic(id);
-                }
+            let id = state.pull_unrestricted_relic_from_front(rarity);
+            if state.game_version >= sts2_core::GameVersion::V0_111_0 {
+                state.offer_relic_rewards(id, 1);
+            } else {
+                state.grant_event_relic(id);
             }
         }
     }
@@ -1983,37 +2003,46 @@ pub const PAEL: EventSpec = EventSpec {
 // ── PunchOff ─────────────────────────────────────────────────────────
 
 fn punchoff_nab(state: &mut RunState) -> EventOutcome {
-    // C# `PunchOff.Nab` (`PunchOff.cs:108-119`): `AddCurseToDeck<Injury>` (one
-    // specific Injury curse added directly to the deck) THEN a `RelicReward`.
-    // The old `Reward::Card(empty)` surfaced a random 3-card ADD choice instead
-    // of forcing the Injury curse. Add it directly; keep the relic reward.
-    // Bead `sts2-rs-RP27`. (The placeholder `Astrolabe` relic id predates this
-    // and is a separate stand-in, out of scope here.)
+    // v0.107.1 adds Injury before populating a generic RelicReward.
     if let Some(card) =
         crate::cards::spec_index::card_pod_from_id(sts2_core::cards::CardId::Injury, false)
     {
         state.add_card_to_deck_with_hooks(card, sts2_core::relic_effects::AddSource::EventGain);
     }
-    state
-        .pending_rewards
-        .push(Reward::Relic(RelicReward::new(RelicId::Astrolabe)));
-    EventOutcome::finished("Added Injury to the deck and gained a relic.")
+    let relic = state.roll_generic_relic_reward();
+    state.offer_relic_rewards(relic, 1);
+    EventOutcome::finished("Added Injury to the deck and offered a relic.")
 }
 
 fn punchoff_take_them(state: &mut RunState) -> EventOutcome {
-    // C# `PunchOff.TakeThem`/`Fight` (`PunchOff.cs:121-137`): enters a combat
-    // whose rewards are `RelicReward` + `PotionReward` — there is NO card
-    // reward. The old `Reward::Card(empty)` fabricated a 3-card choice the game
-    // never offers AND omitted the potion. Grant relic + potion; the combat
-    // sub-page itself stays deferred (`6ynt.4.combat-setup`). Bead
-    // `sts2-rs-RP27`. (Placeholder `Astrolabe` relic id is a separate stand-in.)
-    state
-        .pending_rewards
-        .push(Reward::Relic(RelicReward::new(RelicId::Astrolabe)));
-    state
-        .pending_rewards
-        .push(Reward::Potion(PotionReward::empty()));
-    EventOutcome::finished("Fought constructs and earned a relic + potion (combat deferred).")
+    state.event_state.page = 1;
+    EventOutcome {
+        finished: false,
+        description: "The Constructs turn to face you.".into(),
+        effects: Vec::new(),
+    }
+}
+
+fn punchoff_fight(state: &mut RunState) -> EventOutcome {
+    state.event_combat = Some(EventCombatRequest::no_resume(
+        EventEncounter::PunchOff,
+        EventId::PunchOff,
+        Vec::new(),
+    ));
+    EventOutcome {
+        finished: false,
+        description: "The Punch Constructs attack!".into(),
+        effects: Vec::new(),
+    }
+}
+
+fn punchoff_options(state: &RunState, spec: &EventSpec) -> Vec<EventOptionInfo> {
+    let options = if state.event_state.page == 1 {
+        &spec.options[2..]
+    } else {
+        &spec.options[..2]
+    };
+    default_option_info_from_spec(state, &EventSpec { options, ..*spec })
 }
 
 const PUNCHOFF_OPTIONS: &[EventOptionSpec] = &[
@@ -2037,6 +2066,16 @@ const PUNCHOFF_OPTIONS: &[EventOptionSpec] = &[
         title_vars_fn: None,
         handler: punchoff_take_them,
     },
+    EventOptionSpec {
+        option_id: "fight",
+        loc_key: "PUNCH_OFF.pages.I_CAN_TAKE_THEM.options.FIGHT",
+        default_label: "Fight",
+        default_description: "",
+        default_vars: &[],
+        vars_fn: None,
+        title_vars_fn: None,
+        handler: punchoff_fight,
+    },
 ];
 
 /// `PunchOff` spec. Pin: `shared.py:1268`. `is_allowed` is C#
@@ -2045,7 +2084,7 @@ pub const PUNCH_OFF: EventSpec = EventSpec {
     id: EventId::PunchOff,
     python_name: "PunchOff",
     is_allowed: punch_off_allowed,
-    generate_options: default_option_info_from_spec,
+    generate_options: punchoff_options,
     options: PUNCHOFF_OPTIONS,
 };
 
@@ -2196,6 +2235,41 @@ mod tests {
         // Clean victory → direct obtain (RelicCmd.Obtain), not a queued offer.
         battleworn_dummy_resume(&mut rs, BattlewornDummySetting::Setting3, true);
         assert_eq!(rs.relics.len(), before + 1);
+        assert!(rs.pending_rewards.is_empty());
+    }
+
+    #[test]
+    fn unrestricted_front_pull_uses_bag_order_and_drains_shared_stock() {
+        use sts2_core::runstate::RelicRarity;
+        let mut rs = RunState::new();
+        let rarity = RelicRarity::Common;
+        let stock = vec![RelicId::Anchor, RelicId::Pendulum];
+        rs.relic_grab_bag_by_rarity.insert(rarity, stock.clone());
+        rs.shared_relic_grab_bag_by_rarity.insert(rarity, stock);
+        // Constructed distinction: ordinary non-stackable obtain removes this bag entry.
+        rs.relics = vec![RelicId::Anchor];
+        assert_eq!(
+            rs.pull_unrestricted_relic_from_front(rarity),
+            RelicId::Anchor
+        );
+        assert_eq!(rs.relic_grab_bag_by_rarity[&rarity], [RelicId::Pendulum]);
+        assert_eq!(
+            rs.shared_relic_grab_bag_by_rarity[&rarity],
+            [RelicId::Pendulum]
+        );
+    }
+
+    #[test]
+    fn battleworn_setting_3_empty_bag_grants_circlet_on_clean_victory_only() {
+        let mut rs = RunState::new();
+        rs.direct_event_relic_grant = true;
+        let before = rs.rng.rewards.counter();
+        battleworn_dummy_resume(&mut rs, BattlewornDummySetting::Setting3, false);
+        assert!(rs.relics.is_empty());
+        assert_eq!(rs.rng.rewards.counter(), before);
+        battleworn_dummy_resume(&mut rs, BattlewornDummySetting::Setting3, true);
+        assert_eq!(rs.relics, [RelicId::Circlet]);
+        assert_eq!(rs.rng.rewards.counter(), before + 1);
         assert!(rs.pending_rewards.is_empty());
     }
 
@@ -2742,7 +2816,7 @@ mod tests {
                 &ABYSSAL_BATHS,
                 EventId::AbyssalBaths,
                 "AbyssalBaths",
-                &["immerse", "abstain"],
+                &["immerse", "abstain", "linger", "exit_baths"],
             ),
             (
                 &AMALGAMATOR,
@@ -2861,7 +2935,7 @@ mod tests {
                 &PUNCH_OFF,
                 EventId::PunchOff,
                 "PunchOff",
-                &["nab", "take_them"],
+                &["nab", "take_them", "fight"],
             ),
         ];
         assert_eq!(cases.len(), 19, "wave A is 19 events");
@@ -2890,10 +2964,14 @@ mod tests {
                         "{name}/{}: must stage event_combat",
                         opt.option_id
                     );
-                } else if *id == EventId::DenseVegetation && opt.option_id != "trudge_on" {
-                    // C# `DenseVegetation.Rest` opens the FIGHT page and
-                    // `Fight` stages the Wriggler combat; neither finishes
-                    // the event (GH #817).
+                } else if *id == EventId::AbyssalBaths
+                    && matches!(opt.option_id, "immerse" | "linger")
+                {
+                    assert!(!outcome.finished);
+                    assert_eq!(rs.event_state.page, 1);
+                } else if (*id == EventId::DenseVegetation && opt.option_id != "trudge_on")
+                    || (*id == EventId::PunchOff && opt.option_id != "nab")
+                {
                     assert!(
                         !outcome.finished,
                         "{name}/{}: leads on to the fight",
@@ -2934,7 +3012,8 @@ mod tests {
         let mut rs = RunState::new();
         let (max_hp_before, hp_before) = (rs.max_hp, rs.current_hp);
         let outcome = (ABYSSAL_BATHS.options[0].handler)(&mut rs);
-        assert!(outcome.finished);
+        assert!(!outcome.finished);
+        assert_eq!(rs.event_state.page, 1);
         assert_eq!(rs.max_hp, max_hp_before + ABYSSAL_BATHS_MAX_HP_GAIN);
         // gain_max_hp bumps current_hp too (+2), then lose_hp removes 3:
         // net current_hp delta = +2 - 3 = -1.
@@ -3143,7 +3222,9 @@ mod tests {
     #[test]
     fn punchoff_nab_adds_injury_directly_plus_relic() {
         let mut rs = RunState::new();
+        rs.relic_grab_bag_fallback.push(RelicId::Anchor);
         let before = rs.master_deck.len();
+        let rewards_before = rs.rng.rewards.counter();
         (PUNCH_OFF.options[0].handler)(&mut rs);
         assert_eq!(rs.master_deck.len(), before + 1);
         assert_eq!(
@@ -3156,36 +3237,25 @@ mod tests {
                 .all(|r| !matches!(r, Reward::Card(_))),
             "no card reward; only the relic reward",
         );
-        assert!(rs
-            .pending_rewards
-            .iter()
-            .any(|r| matches!(r, Reward::Relic(_))));
+        assert_eq!(rs.rng.rewards.counter(), rewards_before + 1);
+        assert_eq!(rs.relic_rewards[0].relic_id, RelicId::Anchor);
+        assert!(rs.relic_grab_bag_fallback.is_empty());
     }
 
     #[test]
-    fn punchoff_take_them_grants_relic_and_potion_not_a_card() {
+    fn punchoff_take_them_requires_a_separate_fight_choice() {
         let mut rs = RunState::new();
-        let before = rs.master_deck.len();
-        (PUNCH_OFF.options[1].handler)(&mut rs);
-        assert_eq!(rs.master_deck.len(), before, "take_them adds no card");
-        assert!(
-            rs.pending_rewards
-                .iter()
-                .any(|r| matches!(r, Reward::Relic(_))),
-            "relic reward present"
-        );
-        assert!(
-            rs.pending_rewards
-                .iter()
-                .any(|r| matches!(r, Reward::Potion(_))),
-            "potion reward present (not a card)"
-        );
-        assert!(
-            rs.pending_rewards
-                .iter()
-                .all(|r| !matches!(r, Reward::Card(_))),
-            "no phantom card reward"
-        );
+        let before = rs.rng.rewards.counter();
+        assert!(!(PUNCH_OFF.options[1].handler)(&mut rs).finished);
+        assert!(rs.event_combat.is_none());
+        let options = punchoff_options(&rs, &PUNCH_OFF);
+        assert_eq!(options.len(), 1);
+        assert_eq!(options[0].option_id, "fight");
+        assert!(!(PUNCH_OFF.options[2].handler)(&mut rs).finished);
+        assert_eq!(rs.event_combat.unwrap().encounter, EventEncounter::PunchOff);
+        assert!(rs.pending_rewards.is_empty());
+        assert!(rs.relic_rewards.is_empty());
+        assert_eq!(rs.rng.rewards.counter(), before);
     }
 
     #[test]
@@ -3266,6 +3336,13 @@ mod tests {
                 assert!(!outcome.finished, "{id:?}: stages a fight");
                 assert!(rs.event_combat.is_some(), "{id:?}: staged event_combat");
                 assert_eq!(rs.current_event, Some(id), "{id:?}: event stays open");
+            } else if id == EventId::AbyssalBaths {
+                assert!(!outcome.finished);
+                let initial_hp = rs.current_hp;
+                assert!(!resolve(&mut rs, "linger").unwrap().finished);
+                assert_eq!(rs.current_hp, initial_hp - 2);
+                assert!(resolve(&mut rs, "exit_baths").unwrap().finished);
+                assert!(rs.current_event.is_none());
             } else {
                 assert!(outcome.finished, "{id:?}: should finish");
                 assert!(

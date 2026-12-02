@@ -91,6 +91,10 @@ fn crystal_sphere_generate_options(state: &RunState, spec: &EventSpec) -> Vec<Ev
 fn crystal_sphere_pay(state: &mut RunState) -> EventOutcome {
     let (mut rng, cost) = crystal_sphere_rng_and_cost(state);
     state.gold = state.gold.saturating_sub(cost).max(0);
+    if state.interactive_crystal_sphere {
+        super::crystal_sphere::start_interactive(state, rng, CRYSTAL_SPHERE_UNCOVER_DIVINATIONS);
+        return EventOutcome::in_progress(format!("Paid {cost} gold and gazed into the sphere."));
+    }
     super::crystal_sphere::play_headless_and_offer(
         state,
         &mut rng,
@@ -105,32 +109,20 @@ fn crystal_sphere_debt(state: &mut RunState) -> EventOutcome {
     use sts2_core::cards::CardId;
     let (mut rng, _cost) = crystal_sphere_rng_and_cost(state);
     super::crystal_sphere::add_curse_to_deck(state, CardId::Debt);
+    if state.interactive_crystal_sphere {
+        super::crystal_sphere::start_interactive(
+            state,
+            rng,
+            CRYSTAL_SPHERE_PAYMENT_PLAN_DIVINATIONS,
+        );
+        return EventOutcome::in_progress("Took the Payment Plan and gazed into the sphere.");
+    }
     super::crystal_sphere::play_headless_and_offer(
         state,
         &mut rng,
         CRYSTAL_SPHERE_PAYMENT_PLAN_DIVINATIONS,
     );
     EventOutcome::finished("Took the Payment Plan and gazed into the sphere.")
-}
-
-/// The part of a CrystalSphere option the player can see before taking it:
-/// the gold paid, or the Debt curse. The divination haul is rolled on the
-/// event Rng only once an option is taken, so the preview must not play the
-/// minigame — doing so handed the policy the exact gold / potions / cards it
-/// was about to win. Returns `false` for an unknown `option_id`.
-pub(super) fn crystal_sphere_apply_visible(state: &mut RunState, option_id: &str) -> bool {
-    match option_id {
-        "pay" => {
-            let cost = crystal_sphere_pay_cost(state);
-            state.gold = state.gold.saturating_sub(cost).max(0);
-            true
-        }
-        "debt" => {
-            super::crystal_sphere::add_curse_to_deck(state, sts2_core::cards::CardId::Debt);
-            true
-        }
-        _ => false,
-    }
 }
 
 const CRYSTAL_SPHERE_OPTIONS: &[EventOptionSpec] = &[
@@ -902,9 +894,7 @@ const FAKE_MERCHANT_STOCK_SIZE: usize = 6;
 /// `FakeMerchant.BeforeEventStarted`:
 /// `_inventoryRelics.ToList().UnstableShuffle(base.Rng).Take(6)`. The event
 /// RNG is non-shared (re-derived from the run seed + `hash("FAKE_MERCHANT")`),
-/// so this consumes NO shared run RNG and is deterministic — re-derivable per
-/// option handler, which is all the option-model needs (each FakeMerchant
-/// visit resolves exactly one option: buy XOR throw-foul XOR leave).
+/// so stock identities can be re-derived without advancing shared RNG.
 fn fake_merchant_stock(state: &RunState) -> Vec<RelicId> {
     let mut idx: Vec<usize> = (0..FAKE_MERCHANT_INVENTORY.len()).collect();
     state
@@ -943,30 +933,31 @@ pub fn fake_merchant_before_event_started(state: &mut RunState) {
     }
 }
 
-/// Price of the first stocked fake relic: its event-start roll, or the bare
-/// `MerchantCost` when the event was bound without
-/// [`fake_merchant_before_event_started`] (test scaffolding).
-fn fake_merchant_first_price(state: &RunState) -> i32 {
+fn fake_merchant_price(state: &RunState, slot: usize) -> Option<i32> {
     state
         .event_state
         .scratch
-        .first()
-        .map_or(FAKE_MERCHANT_BUY_COST, |&p| i32::from(p))
+        .get(slot)
+        .copied()
+        .filter(|&price| price >= 0)
+        .map(i32::from)
 }
 
-/// `Buy a Relic`: purchase one stocked fake relic at its rolled price. The
-/// custom C# merchant UI lets the player pick any of the 6 displayed; the
-/// option-model purchases the first stocked (shuffle-order) entry. Mirrors
-/// the `MerchantRelicEntry` buy → `LoseGold(Cost)` → `RelicCmd.Obtain`
-/// (no `ModifyMerchantPrice` — the event room is not a `MerchantRoom`,
-/// `MerchantEntry.cs:24`).
-fn fake_merchant_buy(state: &mut RunState) -> EventOutcome {
-    let price = fake_merchant_first_price(state);
-    state.gold = state.gold.saturating_sub(price);
-    let stock = fake_merchant_stock(state);
-    let relic = stock.first().copied().unwrap_or(RelicId::FakeAnchor);
+pub fn fake_merchant_offer(state: &RunState, slot: usize) -> Option<(RelicId, i32)> {
+    let price = fake_merchant_price(state, slot)?;
+    Some((*fake_merchant_stock(state).get(slot)?, price))
+}
+
+fn fake_merchant_buy<const SLOT: usize>(state: &mut RunState) -> EventOutcome {
+    let (relic, price) = fake_merchant_offer(state, SLOT).expect("enabled stock slot");
+    state.gold -= price;
+    state.event_state.scratch[SLOT] = -1;
     state.grant_event_relic(relic);
-    EventOutcome::finished(format!("Bought a fake relic ({price}g)."))
+    EventOutcome {
+        finished: false,
+        description: format!("Bought a fake relic ({price}g)."),
+        effects: Vec::new(),
+    }
 }
 
 /// `Throw Foul Potion`: C# `FakeMerchant.FoulPotionThrown` →
@@ -984,10 +975,6 @@ fn fake_merchant_buy(state: &mut RunState) -> EventOutcome {
 /// odds and a card reward (GH #817). The thrown FoulPotion is
 /// consumed (the `Custom` merchant UI throws the potion the player holds).
 ///
-/// In the option-model a FakeMerchant visit resolves exactly one option, so
-/// throw-foul sees the full 6-relic stock (no prior buy in the same
-/// resolution) — matching a fresh C# `FoulPotionThrown` where nothing was
-/// purchased.
 fn fake_merchant_throw_foul(state: &mut RunState) -> EventOutcome {
     // Consume the thrown FoulPotion if the player holds one (C# throws the
     // held potion; the event is gated on having a FoulPotion or 100 gold).
@@ -1002,7 +989,9 @@ fn fake_merchant_throw_foul(state: &mut RunState) -> EventOutcome {
     victory_rewards.extend(
         fake_merchant_stock(state)
             .into_iter()
-            .map(|id| Reward::Relic(RelicReward::new(id))),
+            .enumerate()
+            .filter(|(slot, _)| fake_merchant_price(state, *slot).is_some())
+            .map(|(_, id)| Reward::Relic(RelicReward::new(id))),
     );
     state.event_combat = Some(EventCombatRequest::no_resume(
         EventEncounter::FakeMerchant,
@@ -1016,26 +1005,22 @@ fn fake_merchant_throw_foul(state: &mut RunState) -> EventOutcome {
     }
 }
 
-/// Present `buy, throw_foul, leave` in that fixed order, disabling what the
-/// game would not let the player do (GH #885). The fight only starts from
-/// a thrown Foul Potion (`FoulPotion.OnUse` → `FakeMerchant.FoulPotionThrown`),
-/// and the merchant UI only sells a stocked relic the player can afford. A
-/// disabled option keeps its slot: the live bridge and the policy index by
-/// position.
+/// Preserve the six stock slots followed by throw and leave. Sold or
+/// unaffordable stock stays in place but cannot be selected.
 fn fake_merchant_generate_options(state: &RunState, spec: &EventSpec) -> Vec<EventOptionInfo> {
-    let can_buy =
-        state.gold >= fake_merchant_first_price(state) && !fake_merchant_stock(state).is_empty();
-    let has_foul = state
-        .potions
-        .contains(&sts2_core::potions::PotionKind::FoulPotion);
     let mut options = super::default_option_info_from_spec(state, spec);
-    for opt in &mut options {
-        opt.enabled = match opt.option_id {
-            "buy" => can_buy,
-            "throw_foul" => has_foul,
-            _ => true,
+    for (slot, relic) in fake_merchant_stock(state).into_iter().enumerate() {
+        let option = &mut options[slot];
+        let price = fake_merchant_price(state, slot);
+        option.enabled = price.is_some_and(|price| state.gold >= price);
+        option.label = match price {
+            Some(price) => format!("Buy {} ({price}g)", relic.to_python_name()),
+            None => format!("{} (sold)", relic.to_python_name()),
         };
     }
+    options[FAKE_MERCHANT_STOCK_SIZE].enabled = state
+        .potions
+        .contains(&sts2_core::potions::PotionKind::FoulPotion);
     options
 }
 
@@ -1043,17 +1028,26 @@ fn fake_merchant_leave(_state: &mut RunState) -> EventOutcome {
     EventOutcome::finished("Left the fake merchant.")
 }
 
-const FAKE_MERCHANT_OPTIONS: &[EventOptionSpec] = &[
+const fn fake_merchant_slot<const SLOT: usize>(id: &'static str) -> EventOptionSpec {
     EventOptionSpec {
-        option_id: "buy",
+        option_id: id,
         loc_key: "",
-        default_label: "Buy a Relic (50g)",
-        default_description: "Purchase a fake relic.",
+        default_label: "Buy a Relic",
+        default_description: "Purchase this stocked relic.",
         default_vars: &[],
         vars_fn: None,
         title_vars_fn: None,
-        handler: fake_merchant_buy,
-    },
+        handler: fake_merchant_buy::<SLOT>,
+    }
+}
+
+const FAKE_MERCHANT_OPTIONS: &[EventOptionSpec] = &[
+    fake_merchant_slot::<0>("buy_0"),
+    fake_merchant_slot::<1>("buy_1"),
+    fake_merchant_slot::<2>("buy_2"),
+    fake_merchant_slot::<3>("buy_3"),
+    fake_merchant_slot::<4>("buy_4"),
+    fake_merchant_slot::<5>("buy_5"),
     EventOptionSpec {
         option_id: "throw_foul",
         loc_key: "",
@@ -2169,20 +2163,6 @@ mod tests {
         assert!(opts[1].enabled);
     }
 
-    /// The locked grab cannot be taken, so its preview shows nothing: resolving
-    /// it on the preview clone ate the hidden dish and charged the gold, and
-    /// the preview moved with the event seed.
-    #[test]
-    fn endless_conveyor_locked_grab_previews_nothing() {
-        let mut rs = rs_with_gold(200);
-        super::super::dispatch::begin_event(&mut rs, EventId::EndlessConveyor);
-        conveyor_at(&mut rs, 2, ConveyorDish::Caviar, 1);
-        rs.event_state.page = 1;
-        rs.gold = 39;
-        let d = super::super::dispatch::preview_option_effect(&rs, 0).expect("preview");
-        assert_eq!((d.gold_delta, d.hp_delta, d.max_hp_delta), (0, 0, 0));
-    }
-
     /// Seapunk Salad adds Feeding Frenzy (EndlessConveyor.cs:180-184).
     #[test]
     fn endless_conveyor_seapunk_salad_adds_feeding_frenzy() {
@@ -2306,12 +2286,42 @@ mod tests {
     // ── FakeMerchant ───────────────────────────────────────────────
 
     #[test]
-    fn fake_merchant_buy_deducts_50g_and_queues_relic() {
+    fn fake_merchant_buys_selected_slots_and_only_fights_for_remaining_stock() {
         let mut rs = rs_with_gold(200);
-        let outcome = (FAKE_MERCHANT.options[0].handler)(&mut rs);
-        assert!(outcome.finished);
-        assert_eq!(rs.gold, 200 - FAKE_MERCHANT_BUY_COST);
-        assert_eq!(rs.relic_rewards.len(), 1);
+        fake_merchant_before_event_started(&mut rs);
+        let stock = fake_merchant_stock(&rs);
+        let shops = rs.rng.shops.counter();
+        for slot in [4, 1] {
+            let price = fake_merchant_price(&rs, slot).unwrap();
+            let gold = rs.gold;
+            assert!(!(FAKE_MERCHANT.options[slot].handler)(&mut rs).finished);
+            assert_eq!(rs.gold, gold - price);
+            assert_eq!(rs.relic_rewards.last().unwrap().relic_id, stock[slot]);
+            assert!(!fake_merchant_generate_options(&rs, &FAKE_MERCHANT)[slot].enabled);
+        }
+        assert_eq!(rs.rng.shops.counter(), shops);
+        rs.potions.push(sts2_core::potions::PotionKind::FoulPotion);
+        fake_merchant_throw_foul(&mut rs);
+        let extras: Vec<_> = rs
+            .event_combat
+            .unwrap()
+            .victory_rewards
+            .into_iter()
+            .map(|reward| match reward {
+                Reward::Relic(relic) => relic.relic_id,
+                _ => panic!("expected a relic"),
+            })
+            .collect();
+        assert_eq!(
+            extras,
+            [
+                RelicId::FakeMerchantsRug,
+                stock[0],
+                stock[2],
+                stock[3],
+                stock[5]
+            ]
+        );
     }
 
     /// C# rolls each stocked slot's price off the shared `Shops` stream at
@@ -2356,32 +2366,34 @@ mod tests {
     fn fake_merchant_throw_needs_a_held_foul_potion() {
         // GH #885: without a Foul Potion there is nothing to throw, so the
         // fight is not on offer; the slot stays put (buy, throw_foul, leave).
-        let rs = rs_with_gold(200);
-        let opts = fake_merchant_generate_options(&rs, &FAKE_MERCHANT);
-        let ids: Vec<_> = opts.iter().map(|o| o.option_id).collect();
-        assert_eq!(ids, ["buy", "throw_foul", "leave"]);
-        assert!(opts[0].enabled);
-        assert!(!opts[1].enabled, "no Foul Potion held");
-        assert!(opts[2].enabled);
-
         let mut rs = rs_with_gold(200);
-        rs.potions.push(sts2_core::potions::PotionKind::FoulPotion);
+        fake_merchant_before_event_started(&mut rs);
         let opts = fake_merchant_generate_options(&rs, &FAKE_MERCHANT);
-        assert!(opts[1].enabled, "Foul Potion held");
+        assert_eq!(opts.len(), 8);
+        assert!(opts[..6].iter().all(|option| option.enabled));
+        assert_eq!(opts[6].option_id, "throw_foul");
+        assert!(!opts[6].enabled);
+        assert_eq!(opts[7].option_id, "leave");
+        assert!(opts[7].enabled);
+        rs.potions.push(sts2_core::potions::PotionKind::FoulPotion);
+        assert!(fake_merchant_generate_options(&rs, &FAKE_MERCHANT)[6].enabled);
     }
 
     #[test]
-    fn fake_merchant_buy_needs_50_gold() {
-        let opts = fake_merchant_generate_options(&rs_with_gold(49), &FAKE_MERCHANT);
-        assert!(!opts[0].enabled, "49g cannot buy");
-        let opts = fake_merchant_generate_options(&rs_with_gold(50), &FAKE_MERCHANT);
-        assert!(opts[0].enabled, "50g can buy");
+    fn fake_merchant_buy_needs_slot_price() {
+        let mut rs = rs_with_gold(0);
+        fake_merchant_before_event_started(&mut rs);
+        let price = fake_merchant_price(&rs, 0).unwrap();
+        rs.gold = price - 1;
+        assert!(!fake_merchant_generate_options(&rs, &FAKE_MERCHANT)[0].enabled);
+        rs.gold = price;
+        assert!(fake_merchant_generate_options(&rs, &FAKE_MERCHANT)[0].enabled);
     }
 
     #[test]
     fn fake_merchant_leave_is_finished_noop() {
         let mut rs = rs_with_gold(200);
-        let outcome = (FAKE_MERCHANT.options[2].handler)(&mut rs);
+        let outcome = (FAKE_MERCHANT.options[7].handler)(&mut rs);
         assert!(outcome.finished);
         assert_eq!(rs.gold, 200);
     }

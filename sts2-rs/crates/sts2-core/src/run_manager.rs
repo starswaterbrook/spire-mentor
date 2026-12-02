@@ -40,13 +40,15 @@ use crate::CombatState;
 /// `Combat`, `CardReward`, and `RunOver`. The remaining variants
 /// (`BossRelic`, `Shop`, `RestSite`, `Event`, `Treasure`) are activated
 /// by their respective P9.1+ phase beads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, sts2env_derive::CausalHash)]
 pub enum Phase {
     /// Player picks the next map node (or, in the linear thin slice,
     /// auto-advances to the next room).
     MapChoice,
     /// Active combat. [`RunManager::combat`] is `Some`.
     Combat,
+    /// Interactive post-combat reward list screen (Gold, Potion, Relic, CardReward).
+    Rewards,
     /// Post-combat card reward screen. Player picks 1-of-3 or skips.
     CardReward,
     /// Boss-relic choice screen (3 picks from the boss-relic pool).
@@ -63,6 +65,33 @@ pub enum Phase {
     RunOver,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
+pub enum OfferedReward {
+    Gold {
+        amount: i32,
+    },
+    Potion {
+        kind: crate::potions::PotionKind,
+    },
+    Relic {
+        relic_id: crate::RelicId,
+    },
+    CardReward {
+        options: Vec<crate::cards::CardId>,
+        upgraded: Vec<bool>,
+        enchantments: Vec<crate::cards::CardEnchantments>,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, sts2env_derive::CausalHash)]
+pub struct TreasureRoomState {
+    pub opened: bool,
+    pub empty_vetoed: bool,
+    pub gold: i32,
+    pub relic: Option<crate::RelicId>,
+    pending_relic: Option<crate::RelicId>,
+}
+
 /// Action the agent can submit to advance the run. Mirrors Python's
 /// `action: dict` shape, but typed.
 ///
@@ -71,7 +100,7 @@ pub enum Phase {
 /// handler lands. Adding a new action type is a non-breaking change
 /// (the enum is `#[non_exhaustive]`), but adding behavior is the
 /// downstream bead's job.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RunAction {
     /// MapChoice: move to a specified map column (or, in the linear
@@ -96,18 +125,10 @@ pub enum RunAction {
     /// `sts2-rs-mcts-surface-onplay-select`) is surfaced as
     /// [`Self::CombatResolveChoiceSelection`] instead. Bead `sts2-rs-6dtxp`.
     CombatResolveChoice { option: Option<usize> },
-    /// Combat: resolve an open multi-pick `pending_choice` by taking the
-    /// first `count` options. The general form of
-    /// [`Self::CombatResolveChoice`] for `max_select > 1` choices (e.g.
-    /// HIDDEN_DAGGERS "discard 2"), now reachable because a played card's
-    /// OnPlay select SURFACES instead of resolving inline. `legal_actions`
-    /// enumerates multi-pick selections as the first-`k` prefixes
-    /// `[0, 1, …, k-1]` for `k in min_select..=max_select` (a bounded
-    /// `O(max_select)` fan-out, not a `2^N` subset explosion), so a single
-    /// `count` describes the selection exactly and keeps `RunAction` `Copy`.
-    /// Routed to [`crate::apply`]`(Action::ResolveChoice)` as
-    /// `(0..count).collect()`. Bead `sts2-rs-mcts-surface-onplay-select`.
-    CombatResolveChoiceTakeFirst { count: u8 },
+    /// Combat: submit the complete exact option indices atomically.
+    CombatResolveChoiceSelection {
+        selection: smallvec::SmallVec<[u8; 4]>,
+    },
     /// Combat: drink the held potion in belt slot `potion_slot`,
     /// optionally targeting enemy index `target`. Routed to
     /// [`crate::apply`]`(Action::DrinkPotion)`, which consumes the slot
@@ -121,6 +142,26 @@ pub enum RunAction {
         potion_slot: usize,
         target: Option<u32>,
     },
+    /// Combat: discard the held potion in belt slot `potion_slot` without drinking it.
+    DiscardPotion { potion_slot: usize },
+    /// Rewards: claim offered reward at index `idx`.
+    ClaimReward { idx: usize },
+    /// Rewards: skip offered reward at index `idx`.
+    SkipReward { idx: usize },
+    /// Rewards: leave the rewards screen and proceed.
+    ProceedRewards,
+    /// Treasure: open the chest in an interactive treasure room.
+    OpenTreasure,
+    /// Treasure: proceed out of an opened interactive treasure room.
+    ProceedTreasure,
+    /// Event (Crystal Sphere): click cell `(x, y)` with `tool`.
+    CrystalSphereClick {
+        tool: crate::events::CrystalSphereTool,
+        x: u8,
+        y: u8,
+    },
+    /// Event (Crystal Sphere): finish divinations and collect revealed rewards.
+    CrystalSphereProceed,
     /// CardReward: pick option index `idx` (0..3), or skip via `None`.
     PickCardReward { idx: Option<usize> },
     /// CardReward: accept the currently-offered relic reward.
@@ -328,16 +369,19 @@ pub enum ActionResult {
 /// — still type-checks and the existing thin-slice tests stay green).
 ///
 /// Bead `sts2-rs-7kl4f` (P9-DISPATCH).
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, sts2env_derive::CausalHash)]
 pub struct ContentCallbacks {
     /// Build a fresh [`CombatState`] for `encounter`. Mirrors
     /// `sts2-content::run_bridge::enter_combat`.
+    #[causal(definition = "run_callback/enter_combat")]
     pub enter_combat: Option<fn(&RunState, &crate::encounters::EncounterSpec) -> CombatState>,
     /// Flush combat-side state back into [`RunState`] on combat end.
     /// Mirrors `sts2-content::run_bridge::exit_combat`.
+    #[causal(definition = "run_callback/exit_combat")]
     pub exit_combat: Option<fn(&mut RunState, &CombatState)>,
     /// Pick the encounter spec for the room the player just entered.
     /// `act_index` is 1-based.
+    #[causal(definition = "run_callback/select_encounter")]
     pub select_encounter: Option<
         fn(
             rs: &mut RunState,
@@ -352,6 +396,7 @@ pub struct ContentCallbacks {
     /// per-monster starting-HP rolls, real `MonsterSpawnArgs`) instead of
     /// the pinned static [`crate::encounters::EncounterSpec`] pools.
     /// `enter_combat_phase` prefers this when wired and accepting.
+    #[causal(definition = "run_callback/build_combat_for_room")]
     pub build_combat_for_room: Option<
         fn(
             rs: &mut RunState,
@@ -361,6 +406,7 @@ pub struct ContentCallbacks {
     >,
     /// Generate the 3-card option list for a normal card reward. The
     /// callback resolves character pool + rarity rolls.
+    #[causal(definition = "run_callback/generate_card_reward_options")]
     pub generate_card_reward_options: Option<fn(rs: &mut RunState) -> Vec<crate::cards::CardId>>,
     /// Generate the card option list for a NON-combat (`CardCreationSource.Other`)
     /// card reward — Lost Coffer / Orrery / event card grants drained from
@@ -372,6 +418,7 @@ pub struct ContentCallbacks {
     /// then flipped a later combat reward's rarity (PARITY132). Consumes the
     /// identical float sequence (1 rarity + 1 pick + 1 upgrade per card) so the
     /// `Rewards` cursor stays aligned. `None` falls back to the pity roller.
+    #[causal(definition = "run_callback/generate_noncombat_card_reward_options")]
     pub generate_noncombat_card_reward_options:
         Option<fn(rs: &mut RunState) -> Vec<crate::cards::CardId>>,
     /// Roll an extra card reward a fight added to its combat room (C#
@@ -381,16 +428,19 @@ pub struct ContentCallbacks {
     /// `IsFromCombat` flag (only the room's own reward carries it), returned
     /// pre-resolved so it can wait on `pending_rewards` until the room's own
     /// card reward resolves. `None` skips the extra reward.
+    #[causal(definition = "run_callback/generate_extra_combat_card_reward")]
     pub generate_extra_combat_card_reward:
         Option<fn(rs: &mut RunState) -> crate::runstate::CardReward>,
     /// Roll the extra card reward a relic's `TryModifyRewards` adds to a
     /// combat (Prayer Wheel: `CardCreationOptions.ForRoom(Monster)`, White
     /// Star: `ForRoom(Boss)`), with the odds of the given room type, as a
     /// pre-resolved [`crate::runstate::CardReward`].
+    #[causal(definition = "run_callback/roll_hook_card_reward")]
     pub roll_hook_card_reward: Option<
         fn(rs: &mut RunState, room: crate::runstate::RoomType) -> crate::runstate::CardReward,
     >,
     /// Generate the 3-relic option list for a boss-relic reward.
+    #[causal(definition = "run_callback/generate_boss_relic_pool")]
     pub generate_boss_relic_pool: Option<fn(rs: &mut RunState) -> Vec<crate::RelicId>>,
     /// Apply any `Rewards`-stream side effects of *presenting* a boss-relic /
     /// next-act Ancient option list (mirrors the per-relic `SetupForPlayer`
@@ -402,9 +452,11 @@ pub struct ContentCallbacks {
     /// Invoked at `Phase::BossRelic` entry — AFTER the boss combat reward's
     /// gold/potion/card `Rewards` reads, BEFORE the relic pick — so the shared
     /// `Rewards` cursor matches C# read-for-read. `None` is a no-op.
+    #[causal(definition = "run_callback/setup_boss_relic_ancient")]
     pub setup_boss_relic_ancient: Option<fn(rs: &mut RunState, offers: &[crate::RelicId])>,
     /// Generate per-rarity relic pools for treasure rooms (common,
     /// uncommon, rare). Threaded into [`RunManager::enter_treasure`].
+    #[causal(definition = "run_callback/generate_treasure_relic_pools")]
     pub generate_treasure_relic_pools: Option<
         fn(
             rs: &mut RunState,
@@ -428,12 +480,14 @@ pub struct ContentCallbacks {
     /// `resolve_event` slot so multi-option events (Neow,
     /// `TheFutureOfPotions`, …) are reachable through the public
     /// action surface.
+    #[causal(definition = "run_callback/resolve_event_at")]
     pub resolve_event_at: Option<fn(rs: &mut RunState, idx: usize) -> bool>,
     /// Number of options the currently-active event offers. Returns 0
     /// when no event is active (`current_event == None`). The engine
     /// uses this in `get_available_actions` to enumerate one
     /// `RunAction::EventChoice { idx }` per option. Bead
     /// `sts2-rs-nzdz1`.
+    #[causal(definition = "run_callback/event_option_count")]
     pub event_option_count: Option<fn(rs: &RunState) -> usize>,
     /// Whether the active event's option `idx` can be picked. The game
     /// greys a locked option out and ignores clicks on it, so
@@ -441,12 +495,14 @@ pub struct ContentCallbacks {
     /// `EventChoice { idx }` keeps the presented position, so the later
     /// options do not shift). Unwired means every option is enabled
     /// (GH #885).
+    #[causal(definition = "run_callback/event_option_enabled")]
     pub event_option_enabled: Option<fn(rs: &RunState, idx: usize) -> bool>,
     /// Bind the pending event room: roll its event via `pick_event` and
     /// enter it, so [`RunManager::get_available_actions`] offers the
     /// room's real options instead of the single unbound placeholder.
     /// Idempotent and RNG-free. Called through
     /// [`RunManager::bind_pending_event`] (GH #841).
+    #[causal(definition = "run_callback/bind_pending_event")]
     pub bind_pending_event: Option<fn(rs: &mut RunState)>,
     /// Build the active [`crate::shop::ShopInventory`] for the shop
     /// room the player just entered. Invoked once on Shop-room entry;
@@ -458,6 +514,7 @@ pub struct ContentCallbacks {
     /// wrapper is responsible for filling concrete `card` / `relic_id`
     /// / `potion_kind` slots from the character + colorless pools.
     /// Bead `sts2-rs-if6ry` (W3).
+    #[causal(definition = "run_callback/generate_shop_inventory")]
     pub generate_shop_inventory: Option<fn(rs: &mut RunState) -> crate::shop::ShopInventory>,
     /// Re-populate a single merchant slot after a successful purchase
     /// when the player owns `TheCourier` (C#
@@ -472,6 +529,7 @@ pub struct ContentCallbacks {
     /// `MerchantPotionEntry.RestockAfterPurchase`. When unwired, a
     /// bought slot simply stays sold-out (the pre-Courier behavior).
     /// Bead `sts2-rs` run-shop-gold (parity sweep 2026-07-07).
+    #[causal(definition = "run_callback/restock_shop_entry")]
     pub restock_shop_entry: Option<
         fn(rs: &mut RunState, inv: &mut crate::shop::ShopInventory, slot: crate::shop::ShopSlot),
     >,
@@ -484,6 +542,7 @@ pub struct ContentCallbacks {
     /// Returns `None` only if the pool is empty (unreachable in
     /// practice). When unwired, potion sentinels are dropped during
     /// [`RunManager::drain_pending_rewards`]. Bead `sts2-rs-01o`.
+    #[causal(definition = "run_callback/roll_potion_reward_kind")]
     pub roll_potion_reward_kind:
         Option<fn(rs: &mut RunState) -> Option<crate::potions::PotionKind>>,
     /// Roll ONE `NeowsBones` curse on the `Niche` stream (C#
@@ -494,6 +553,7 @@ pub struct ContentCallbacks {
     /// post-`Offer()` order. The pool is content-owned; when unwired the
     /// deferred curse count is simply dropped (raw-core tests). Wired by
     /// `sts2_content::relics::neow_relics::roll_neows_bones_curse`.
+    #[causal(definition = "run_callback/roll_neows_bones_curse")]
     pub roll_neows_bones_curse: Option<fn(rs: &mut RunState) -> Option<crate::cards::Card>>,
     /// Pre-roll the current act's boss encounter at act-map generation
     /// time and stash it on [`RunState::pinned_act_boss`]. Mirrors the
@@ -507,6 +567,7 @@ pub struct ContentCallbacks {
     /// `sts2_content::run_callbacks::pre_roll_act_boss`; when unwired
     /// (e.g. raw-core tests), the boss-room dispatch falls back to its
     /// legacy lazy roll.
+    #[causal(definition = "run_callback/pre_roll_act_boss")]
     pub pre_roll_act_boss: Option<fn(rs: &mut RunState)>,
     /// Consume the run-level `Rewards` stream for a Monster/Elite combat
     /// win in C#'s `RewardsSet.GenerateRewardsFor` order — potion-odds
@@ -521,8 +582,23 @@ pub struct ContentCallbacks {
     /// Mirrors `sts2_content::run_callbacks::apply_combat_gold_and_potion`.
     /// Bead `sts2-rs-jenwp` (M4 live reward stream).
     /// Returns whether a potion reward dropped (the set's `PotionReward`).
+    #[causal(definition = "run_callback/apply_combat_gold_and_potion")]
     pub apply_combat_gold_and_potion:
         Option<fn(rs: &mut RunState, room_type: crate::runstate::RoomType) -> bool>,
+    #[causal(definition = "run_callback/roll_combat_gold_and_potion")]
+    pub roll_combat_gold_and_potion: Option<
+        fn(
+            rs: &mut RunState,
+            room_type: crate::runstate::RoomType,
+        ) -> (Option<i32>, Option<crate::potions::PotionKind>, i32),
+    >,
+    #[causal(definition = "run_callback/event_options")]
+    pub event_options: Option<fn(rs: &RunState) -> Vec<crate::events::EventOptionInfo>>,
+    #[causal(definition = "run_callback/crystal_sphere_click")]
+    pub crystal_sphere_click:
+        Option<fn(rs: &mut RunState, tool: crate::events::CrystalSphereTool, x: u8, y: u8) -> bool>,
+    #[causal(definition = "run_callback/crystal_sphere_proceed")]
+    pub crystal_sphere_proceed: Option<fn(rs: &mut RunState) -> bool>,
     /// Roll the replacement card for one interactive deck transform
     /// (NewLeaf's `CardCmd.TransformToRandom(item, RunState.Rng.Niche)`).
     /// The callback owns the character transform pool walk (C/U/R,
@@ -535,6 +611,7 @@ pub struct ContentCallbacks {
     /// [`RunState::pending_deck_transforms`] drains. When unwired
     /// (raw-core tests), the transform pick is dropped without mutating
     /// the deck. Bead 6ynt.4.deck-add / GH #34.
+    #[causal(definition = "run_callback/roll_transform_replacement")]
     pub roll_transform_replacement: Option<
         fn(
             rs: &mut RunState,
@@ -553,6 +630,7 @@ pub struct ContentCallbacks {
     /// fight on [`RunState::event_combat`]. When unwired, the request is
     /// dropped and the event routes straight to its post-event rewards
     /// (legacy instant-resolution). Bead `sts2-rs-ck9z6` (GH #166).
+    #[causal(definition = "run_callback/build_event_combat")]
     pub build_event_combat:
         Option<fn(rs: &mut RunState, req: &crate::events::EventCombatRequest) -> CombatState>,
     /// Resume a parent event after its nested combat ends, granting the
@@ -563,9 +641,57 @@ pub struct ContentCallbacks {
     /// the dummy ran out of time
     /// ([`CombatState::event_combat_timed_out`]) → no reward. When unwired,
     /// the resume is a no-op. Bead `sts2-rs-ck9z6` (GH #166).
+    #[causal(definition = "run_callback/resume_event_after_combat")]
     pub resume_event_after_combat: Option<
         fn(rs: &mut RunState, encounter: &crate::events::EventEncounter, clean_victory: bool),
     >,
+}
+
+impl ContentCallbacks {
+    #[must_use]
+    pub fn causal_definitions(&self) -> Vec<(usize, String, String)> {
+        let mut out = Vec::new();
+        macro_rules! push_cb {
+            ($field:ident) => {
+                if let Some(f) = self.$field {
+                    out.push((
+                        f as usize,
+                        concat!("run_callback/", stringify!($field)).to_owned(),
+                        String::new(),
+                    ));
+                }
+            };
+        }
+        push_cb!(enter_combat);
+        push_cb!(exit_combat);
+        push_cb!(select_encounter);
+        push_cb!(build_combat_for_room);
+        push_cb!(generate_card_reward_options);
+        push_cb!(generate_noncombat_card_reward_options);
+        push_cb!(generate_extra_combat_card_reward);
+        push_cb!(roll_hook_card_reward);
+        push_cb!(generate_boss_relic_pool);
+        push_cb!(setup_boss_relic_ancient);
+        push_cb!(generate_treasure_relic_pools);
+        push_cb!(resolve_event_at);
+        push_cb!(event_option_count);
+        push_cb!(event_option_enabled);
+        push_cb!(bind_pending_event);
+        push_cb!(generate_shop_inventory);
+        push_cb!(restock_shop_entry);
+        push_cb!(roll_potion_reward_kind);
+        push_cb!(roll_neows_bones_curse);
+        push_cb!(pre_roll_act_boss);
+        push_cb!(apply_combat_gold_and_potion);
+        push_cb!(roll_combat_gold_and_potion);
+        push_cb!(event_options);
+        push_cb!(crystal_sphere_click);
+        push_cb!(crystal_sphere_proceed);
+        push_cb!(roll_transform_replacement);
+        push_cb!(build_event_combat);
+        push_cb!(resume_event_after_combat);
+        out
+    }
 }
 
 impl core::fmt::Debug for ContentCallbacks {
@@ -657,11 +783,11 @@ impl core::fmt::Debug for ContentCallbacks {
 /// full-run-AI tier-2/3 rollout machinery and the offline labeler clone
 /// the manager to simulate candidate futures without perturbing the
 /// live run (plan 2026-06-12, P0 — bead `sts2-rs-40ikw.1`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, sts2env_derive::CausalHash)]
 #[non_exhaustive]
 pub struct RunManager {
-    /// Run-side state — deck, relics, gold, map, pending rewards.
-    pub run_state: RunState,
+    /// Run-side state — deck, relics, gold, map, pending rewards (COW shared across combat steps).
+    pub run_state: crate::cow_vec::CowValue<RunState>,
     /// Live combat state during [`Phase::Combat`], `None` otherwise.
     pub combat: Option<CombatState>,
     /// Master seed for this run. Mirrors Python's `_seed`.
@@ -777,12 +903,20 @@ pub struct RunManager {
     /// shop is open OR the callback isn't wired (legacy skip-only
     /// behavior). Bead `sts2-rs-if6ry` (W3).
     shop_inventory: Option<crate::shop::ShopInventory>,
+    /// Unclaimed rewards on the interactive [`Phase::Rewards`] screen.
+    pub offered_rewards: Vec<OfferedReward>,
+    /// True while a combat reward screen is open and should be returned to
+    /// after any sub-screen (`Phase::CardReward`, deck pick, potion swap)
+    /// until [`RunAction::ProceedRewards`] is taken.
+    return_to_rewards_screen: bool,
+    /// Interactive treasure-room chest state during [`Phase::Treasure`].
+    pub treasure_state: Option<TreasureRoomState>,
 }
 
 /// Resume point of a suspended `LordsParasol.PurchaseEverything` (see
 /// `RunManager::parasol_resume`): the next relic / potion slot to buy, the
 /// potion row's end opening the forced removal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 enum ParasolStep {
     Relic(usize),
     Potion(usize),
@@ -1026,7 +1160,7 @@ impl RunManager {
         run_state.generate_map();
 
         Self {
-            run_state,
+            run_state: run_state.into(),
             combat: None,
             seed,
             character_id,
@@ -1050,6 +1184,9 @@ impl RunManager {
             pending_choose_screen_post_add: Vec::new(),
             card_offer_can_skip: true,
             shop_inventory: None,
+            offered_rewards: Vec::new(),
+            return_to_rewards_screen: false,
+            treasure_state: None,
         }
     }
 
@@ -1082,10 +1219,20 @@ impl RunManager {
     pub fn with_rolled_act1(self) -> Self {
         // The run's master seed in its game build (GH #788) — for v0.107.1
         // this is `self.seed` as a `uint`, exactly the old `roll_acts(seed)`.
+        self.with_rolled_act1_unlocks(&crate::act_selection::ActSelectionUnlocks::test_mode_on(
+            true,
+        ))
+    }
+
+    #[must_use]
+    pub fn with_rolled_act1_unlocks(
+        self,
+        unlocks: &crate::act_selection::ActSelectionUnlocks,
+    ) -> Self {
         let acts = crate::act_selection::roll_acts_for(
             self.game_version,
             self.run_state.rng.seed,
-            &crate::act_selection::ActSelectionUnlocks::test_mode_on(true),
+            unlocks,
         );
         self.with_act1(acts[0])
     }
@@ -1196,45 +1343,6 @@ impl RunManager {
     pub fn debug_open_shop(&mut self, inventory: crate::shop::ShopInventory) {
         self.shop_inventory = Some(inventory);
         self.phase = Phase::Shop;
-    }
-
-    /// Build this run's act maps the way a co-op run does: one room fewer
-    /// per act. C# `StandardActMap` sets `_mapLength =
-    /// actModel.GetNumberOfRooms(isMultiplayer) + 1`, and `GetNumberOfRooms`
-    /// subtracts one in multiplayer (`ActModel.cs:261-268`); the map's RNG
-    /// (`act_N_map` off the run seed), its point-type counts and its pruning
-    /// do not depend on the player count. Verified against 19 recorded co-op
-    /// act maps (7 seeds, 2026-11-08): node for node and edge for edge, the
-    /// Spoils Map act included (`apply_spoils_map` sizes from the map).
-    ///
-    /// Shortens every act's `num_rooms` once and rebuilds the current act's
-    /// map from a fresh map stream, so call it right after constructing the
-    /// run and before [`Self::debug_place_on_map`] (which builds later acts
-    /// from `num_rooms` as it advances). Only the map: encounter counts and
-    /// everything else stay single-player.
-    ///
-    /// Reconstruction surface, NOT a parity surface.
-    ///
-    /// # Errors
-    /// When the run has no act list, or its maps are already co-op sized.
-    pub fn debug_use_coop_maps(&mut self) -> Result<(), String> {
-        if self.run_state.acts.is_empty() {
-            return Err("this run has no act list to shorten".to_owned());
-        }
-        if self.run_state.coop_maps {
-            return Err("this run already builds co-op maps".to_owned());
-        }
-        for act in &mut self.run_state.acts {
-            act.num_rooms = act.num_rooms.saturating_sub(1);
-        }
-        self.run_state.coop_maps = true;
-        // The single-player maps already drew from their `act_N_map`
-        // streams; the co-op ones start them fresh, as the game does.
-        self.run_state.rng.map_rngs.clear();
-        if self.run_state.current_act_map.is_some() {
-            self.run_state.generate_map();
-        }
-        Ok(())
     }
 
     /// Place this run on `act`'s map at `coord` without walking to it.
@@ -1596,6 +1704,7 @@ impl RunManager {
         rs.pending_deck_enchants.clear();
         rs.pending_potion_swaps.clear();
         rs.pending_choice = None;
+        rs.pending_choice_deck_indices.clear();
     }
 
     /// Queue a multi-pick card grant (Room Full of Cheese's Gorge, Sea Glass):
@@ -1820,15 +1929,14 @@ impl RunManager {
                             // `pc.picked` and re-opens until FINALIZE). The
                             // length >= 2 arm is kept as a defensive fallback
                             // for any external full-set selection and routes to
-                            // the atomic take-first path.
+                            // the atomic exact-selection path.
                             match selection.as_slice() {
                                 [] => v.push(RunAction::CombatResolveChoice { option: None }),
                                 [i] => v.push(RunAction::CombatResolveChoice {
                                     option: Some(usize::from(*i)),
                                 }),
-                                #[allow(clippy::cast_possible_truncation)]
-                                sel => v.push(RunAction::CombatResolveChoiceTakeFirst {
-                                    count: sel.len() as u8,
+                                sel => v.push(RunAction::CombatResolveChoiceSelection {
+                                    selection: sel.iter().copied().collect(),
                                 }),
                             }
                         }
@@ -1856,6 +1964,11 @@ impl RunManager {
                                 target: target.map(u32::from),
                             });
                         }
+                        crate::Action::DiscardPotion { potion_slot } => {
+                            v.push(RunAction::DiscardPotion {
+                                potion_slot: usize::from(potion_slot),
+                            });
+                        }
                         // Channel / Evoke have no RunAction equivalent
                         // yet — file a follow-up bead when orb actions
                         // surface as a run-loop need.
@@ -1872,6 +1985,15 @@ impl RunManager {
                     v.push(RunAction::EndTurn);
                 }
                 v
+            }
+            Phase::Rewards => {
+                let mut actions = Vec::with_capacity(self.offered_rewards.len() * 2 + 1);
+                for idx in 0..self.offered_rewards.len() {
+                    actions.push(RunAction::ClaimReward { idx });
+                    actions.push(RunAction::SkipReward { idx });
+                }
+                actions.push(RunAction::ProceedRewards);
+                actions
             }
             Phase::CardReward => {
                 // CardReward sub-states fan out from `advance_after_card_reward`:
@@ -2071,6 +2193,27 @@ impl RunManager {
                 actions
             }
             Phase::Event => {
+                if let Some(sphere) = self.run_state.active_crystal_sphere.as_ref() {
+                    if sphere.divinations > 0 {
+                        let mut actions = Vec::new();
+                        for tool in [
+                            crate::events::CrystalSphereTool::Big,
+                            crate::events::CrystalSphereTool::Small,
+                        ] {
+                            for x in 0..11u8 {
+                                for y in 0..11u8 {
+                                    if sphere.would_clear_any(tool, x, y) {
+                                        actions.push(RunAction::CrystalSphereClick { tool, x, y });
+                                    }
+                                }
+                            }
+                        }
+                        if !actions.is_empty() {
+                            return actions;
+                        }
+                    }
+                    return vec![RunAction::CrystalSphereProceed];
+                }
                 // Bead sts2-rs-nzdz1: enumerate one EventChoice per
                 // option offered by the active event. When no
                 // event_option_count callback is wired OR the active
@@ -2082,16 +2225,18 @@ impl RunManager {
                 let n = self
                     .callbacks
                     .event_option_count
-                    .map(|f| f(&self.run_state))
-                    .filter(|&n| n > 0)
-                    .unwrap_or(1);
-                // GH #885: a disabled option is not an action. If every
-                // option is disabled, offer them all rather than stall.
+                    .map_or(0, |f| f(&self.run_state));
+                let n = if self.run_state.interactive_rewards {
+                    n
+                } else {
+                    n.max(1)
+                };
+                // An unsupported or empty production menu must not fabricate an action.
                 let enabled: Vec<usize> = match self.callbacks.event_option_enabled {
                     Some(f) => (0..n).filter(|&idx| f(&self.run_state, idx)).collect(),
                     None => (0..n).collect(),
                 };
-                let idxs = if enabled.is_empty() {
+                let idxs = if enabled.is_empty() && !self.run_state.interactive_rewards {
                     (0..n).collect()
                 } else {
                     enabled
@@ -2100,7 +2245,17 @@ impl RunManager {
                     .map(|idx| RunAction::EventChoice { idx })
                     .collect()
             }
-            Phase::Treasure => vec![RunAction::CollectTreasure],
+            Phase::Treasure => {
+                if let Some(ts) = self.treasure_state.as_ref() {
+                    if !ts.opened {
+                        vec![RunAction::OpenTreasure]
+                    } else {
+                        vec![RunAction::ProceedTreasure]
+                    }
+                } else {
+                    vec![RunAction::CollectTreasure]
+                }
+            }
         }
     }
 
@@ -2164,11 +2319,8 @@ impl RunManager {
             (Phase::Combat, RunAction::CombatResolveChoice { option }) => {
                 self.do_combat_resolve_choice(option)
             }
-            (Phase::Combat, RunAction::CombatResolveChoiceTakeFirst { count }) => {
-                // ATOMIC: take-first forces the full `0..count` prefix in one
-                // shot, so it bypasses sequential accumulation (bead
-                // `sts2-rs-sopgf`).
-                self.do_combat_resolve_choice_selection((0..count).collect(), /*atomic=*/ true)
+            (Phase::Combat, RunAction::CombatResolveChoiceSelection { selection }) => {
+                self.do_combat_resolve_choice_selection(selection, /*atomic=*/ true)
             }
             (
                 Phase::Combat,
@@ -2177,6 +2329,12 @@ impl RunManager {
                     target,
                 },
             ) => self.do_combat_drink_potion(potion_slot, target),
+            (Phase::Combat, RunAction::DiscardPotion { potion_slot }) => {
+                self.do_combat_discard_potion(potion_slot)
+            }
+            (Phase::Rewards, RunAction::ClaimReward { idx }) => self.do_claim_reward(idx),
+            (Phase::Rewards, RunAction::SkipReward { idx }) => self.do_skip_reward(idx),
+            (Phase::Rewards, RunAction::ProceedRewards) => self.do_proceed_rewards(),
             (Phase::CardReward, RunAction::PickCardReward { idx }) => self.do_card_reward_pick(idx),
             (Phase::CardReward, RunAction::PickRelicReward) => self.do_relic_reward_pick(),
             (Phase::CardReward, RunAction::SkipRelic) => self.do_relic_reward_skip(),
@@ -2205,8 +2363,18 @@ impl RunManager {
                 self.phase = Phase::MapChoice;
                 ActionResult::Advanced
             }
-            (Phase::Event, RunAction::EventChoice { idx }) => self.do_event_choice(idx),
-            (Phase::Treasure, RunAction::CollectTreasure) => {
+            (Phase::Event, RunAction::CrystalSphereClick { tool, x, y }) => {
+                self.do_crystal_sphere_click(tool, x, y)
+            }
+            (Phase::Event, RunAction::CrystalSphereProceed) => self.do_crystal_sphere_proceed(),
+            (Phase::Event, RunAction::EventChoice { idx })
+                if self.run_state.active_crystal_sphere.is_none() =>
+            {
+                self.do_event_choice(idx)
+            }
+            (Phase::Treasure, RunAction::OpenTreasure) => self.do_open_treasure(),
+            (Phase::Treasure, RunAction::ProceedTreasure) => self.do_proceed_treasure(),
+            (Phase::Treasure, RunAction::CollectTreasure) if self.treasure_state.is_none() => {
                 // Open the chest. `enter_treasure` queued the relic via
                 // `offer_relic_rewards`; surface it on the standard relic-reward
                 // screen (Phase::CardReward fans out PickRelicReward/SkipRelic)
@@ -2446,25 +2614,40 @@ impl RunManager {
             crate::runstate::RoomType::Treasure => self.resolve_treasure_room(),
             crate::runstate::RoomType::Event => {
                 self.phase = Phase::Event;
+                self.bind_pending_event();
                 ActionResult::Advanced
             }
             crate::runstate::RoomType::Unknown => ActionResult::InvalidForPhase,
         }
     }
 
-    /// C# treasure room, as the (BUG-016-patched) headless plays it —
-    /// fully auto-resolved, no decision surface:
-    ///   1. room enter → `BeginRelicPicking`: ONE float
-    ///      (`RelicFactory.RollRarity(TreasureRoomRelics)`) +
-    ///      `SharedRelicGrabBag.PullFromFront(rarity)`;
-    ///   2. `DoNormalRewards`: gold = `Rewards.NextInt(42, 53)`;
-    ///   3. the (single) player picks the relic up — direct obtain,
-    ///      `AfterObtained` fires (AutoSlay's `TreasureRoomHandler`
-    ///      always grabs it).
-    /// When the shared bag was never installed (legacy hosts / raw-core
-    /// tests), falls back to the old pool-callback `Phase::Treasure`
-    /// decision surface.
     fn resolve_treasure_room(&mut self) -> ActionResult {
+        if self.run_state.interactive_treasure {
+            // Native BeginRelicPicking runs on room entry, before the chest is opened.
+            let pending_relic =
+                if crate::run_effects::dispatch_should_generate_treasure(&mut self.run_state) {
+                    let rarity = match self.run_state.roll_treasure_relic_rarity() {
+                        crate::card_rewards::RewardRarity::Common => {
+                            crate::runstate::RelicRarity::Common
+                        }
+                        crate::card_rewards::RewardRarity::Uncommon => {
+                            crate::runstate::RelicRarity::Uncommon
+                        }
+                        crate::card_rewards::RewardRarity::Rare => {
+                            crate::runstate::RelicRarity::Rare
+                        }
+                    };
+                    self.run_state.pop_relic_from_shared_grab_bag(rarity)
+                } else {
+                    None
+                };
+            self.treasure_state = Some(TreasureRoomState {
+                pending_relic,
+                ..TreasureRoomState::default()
+            });
+            self.phase = Phase::Treasure;
+            return ActionResult::Advanced;
+        }
         // SilverCrucible's "first Treasure Chest you open is empty" veto. C#
         // `TreasureRoomRelicSynchronizer` / `OneOffSynchronizer` early-return
         // BEFORE any Rewards read when the veto fires, so the relic rarity roll,
@@ -2502,11 +2685,9 @@ impl RunManager {
         // value by 0.75 and `GainGold((int)gold)` truncates — so at A3+
         // the chest pays [31, 39] off the same RNG read. Bead
         // sts2-rs-40ikw.2 (2026-06-12 ascension audit).
-        let mut gold = f64::from(self.run_state.rng.rewards.next_int(42, 52));
-        if self.run_state.ascension_level >= crate::runstate::POVERTY_ASCENSION_LEVEL {
-            gold *= crate::runstate::POVERTY_ASCENSION_GOLD_MULTIPLIER;
-        }
-        self.run_state.gain_gold(gold.trunc() as i32);
+        let ascension = self.run_state.ascension_level;
+        let gold = crate::runstate::roll_treasure_gold(&mut self.run_state.rng.rewards, ascension);
+        self.run_state.gain_gold(gold);
         // Spoils Map quest: paid right after the chest's gold
         // (`OneOffSynchronizer.cs:138-140`).
         let _ = self.run_state.try_complete_spoils_quest();
@@ -2682,7 +2863,7 @@ impl RunManager {
 
     /// Resolve an open multi-pick combat `pending_choice` by the EXACT
     /// option indices in `selection` — NOT the first-`count` prefix that
-    /// [`RunAction::CombatResolveChoiceTakeFirst`] forces. Needed when a
+    /// [`RunAction::CombatResolveChoiceSelection`] previously forced. Needed when a
     /// parity/replay driver must reproduce a *specific* C# multi-select:
     /// e.g. Dredge's "choose 3 discard cards", where the chosen indices
     /// (say `[1, 2, 4]`) are not a `0..k` prefix, so taking the first 3
@@ -2708,7 +2889,7 @@ impl RunManager {
     ///
     /// When `atomic` is true the selection is resolved in ONE shot via
     /// [`crate::resolve_choice_atomic_apply`], bypassing the sequential
-    /// multi-pick accumulation (the replay / take-first drivers). When false it
+    /// multi-pick accumulation (the complete-selection drivers). When false it
     /// routes through [`crate::apply`]`(Action::ResolveChoice)`, which
     /// accumulates a bare `[i]` on a `max_select > 1` choice into `pc.picked`
     /// and re-opens (the MCTS / run-loop incremental drive). Bead
@@ -2726,10 +2907,16 @@ impl RunManager {
         if combat.pending_choice.is_none() {
             return ActionResult::InvalidForPhase;
         }
-        if atomic {
-            let _ = crate::resolve_choice_atomic_apply(combat, &selection);
+        let result = if atomic {
+            crate::resolve_choice_atomic_apply(combat, &selection)
         } else {
-            let _ = crate::apply(combat, crate::Action::ResolveChoice { selection });
+            crate::apply(combat, crate::Action::ResolveChoice { selection })
+        };
+        if matches!(
+            result,
+            crate::StepResult::InvalidTarget | crate::StepResult::IllegalPlay
+        ) {
+            return ActionResult::InvalidForPhase;
         }
         if combat.is_over {
             return self.exit_combat_and_transition();
@@ -2833,6 +3020,13 @@ impl RunManager {
             // player's surviving copy (shadow census seed 1034, 2×Stampede).
             combat_ref.swipe_stolen.clear();
             self.combat = Some(combat_ref);
+        } else {
+            self.run_state.rng = self
+                .combat
+                .as_ref()
+                .expect("combat slot set")
+                .run_rng
+                .clone();
         }
         if !player_won {
             // Player died.
@@ -2957,41 +3151,67 @@ impl RunManager {
                     // hook rewards, as on any other boss.
                     self.populate_fixed_extra_gold_rewards();
                 }
+                if self.run_state.interactive_rewards {
+                    self.populate_hook_rewards(reward_room_type, hook_relics, false);
+                    self.offered_rewards.clear();
+                    for r in std::mem::take(&mut self.run_state.relic_rewards) {
+                        self.offered_rewards.push(OfferedReward::Relic {
+                            relic_id: r.relic_id,
+                        });
+                    }
+                    self.drain_pending_rewards_into_offered();
+                    self.return_to_rewards_screen = true;
+                    self.phase = Phase::Rewards;
+                    return ActionResult::Advanced;
+                }
                 self.populate_hook_rewards(reward_room_type, hook_relics, false);
                 self.open_card_reward_phase();
                 return ActionResult::Advanced;
             }
-            // Act-1/2 boss kill: grant the combat card reward FIRST (3
-            // boss-context cards → all Rare), THEN surface the boss-relic
-            // choice. Mirrors C# `RewardsSet.GenerateRewardsFor`
-            // (`RewardsSet.cs:181-185`): a Boss room yields gold + potion
-            // + `CardReward(ForRoom(Boss), 3)`, with the boss relic
-            // offered as its own screen afterward. The prior code routed
-            // straight to `Phase::BossRelic` and dropped the card reward
-            // entirely (GH #25 — winning the Ceremonial Beast offered only
-            // a relic, never the 3 rare cards).
-            //
-            // The boss-relic / next-act Ancient offers are NOT rolled here:
-            // C# rolls them when the Ancient event starts
-            // (`EventModel.BeginEvent` → `SetInitialEventState` →
-            // `GenerateInitialOptions`, `EventModel.cs:242-267`, both builds),
-            // i.e. AFTER the boss card reward is taken, and several Ancients
-            // read the deck (`Tanx.cs:136-141`, `Pael.cs:157-172`).
-            // `advance_after_card_reward` rolls them once the boss reward
-            // chain has drained.
-            // Apply the boss combat reward (gold + potion-odds) on the
-            // `Rewards` stream BEFORE the card reward, matching C#
-            // `RewardsSet.GenerateRewardsFor(Boss)` populate order
-            // (gold → potion → card; `RewardsSet.cs:181-185`). The
-            // boss-relic / next-act Ancient choice reads no `Rewards`
-            // (pre-shuffled off `up_front`), so showing it AFTER the card
-            // reward does not disturb this cursor. Bead `sts2-rs-jenwp`
-            // (M4 live reward stream — Boss).
             let reward_room_type = self
                 .run_state
                 .current_room
                 .map_or(crate::runstate::RoomType::Boss, |r| r.room_type);
             let hook_relics = self.reward_hook_relics();
+            if self.run_state.interactive_rewards {
+                let (base_gold, dropped_potion, bonus_gold) = self
+                    .callbacks
+                    .roll_combat_gold_and_potion
+                    .map(|roll| roll(&mut self.run_state, reward_room_type))
+                    .unwrap_or((None, None, 0));
+                let extra_gold = std::mem::take(&mut self.run_state.pending_extra_reward_gold);
+                self.pending_boss_act_advance = true;
+                self.roll_card_reward_options();
+                let card_options = if self.run_state.game_version >= crate::GameVersion::V0_111_0 {
+                    self.card_reward_options.clone()
+                } else {
+                    Vec::new()
+                };
+                let room_cards = std::mem::take(&mut self.card_reward_options);
+                let room_upg = std::mem::take(&mut self.card_reward_upgraded);
+                let room_ench = std::mem::take(&mut self.card_reward_enchantments);
+                self.populate_fixed_extra_gold_rewards();
+                self.populate_hook_rewards(reward_room_type, hook_relics.clone(), false);
+                self.fire_before_combat_reward_offered(
+                    reward_room_type,
+                    card_options,
+                    None,
+                    hook_relics,
+                );
+                self.assemble_interactive_rewards(
+                    base_gold,
+                    extra_gold,
+                    bonus_gold,
+                    dropped_potion,
+                    room_cards,
+                    room_upg,
+                    room_ench,
+                    &[],
+                );
+                self.return_to_rewards_screen = true;
+                self.phase = Phase::Rewards;
+                return ActionResult::Advanced;
+            }
             if let Some(apply) = self.callbacks.apply_combat_gold_and_potion {
                 let _ = apply(&mut self.run_state, reward_room_type);
             }
@@ -3022,7 +3242,7 @@ impl RunManager {
             .run_state
             .current_room
             .map_or(crate::runstate::RoomType::Monster, |r| r.room_type);
-        self.offer_combat_room_rewards(reward_room_type, &[])
+        self.offer_combat_room_rewards(reward_room_type, &[], None)
     }
 
     /// Grant a won Monster/Elite combat room's reward set and surface its
@@ -3052,13 +3272,71 @@ impl RunManager {
         &mut self,
         reward_room_type: crate::runstate::RoomType,
         extra_rewards: &[crate::runstate::Reward],
+        event_encounter: Option<crate::events::EventEncounter>,
     ) -> ActionResult {
+        let punch_off = event_encounter == Some(crate::events::EventEncounter::PunchOff);
         // The relics whose `TryModifyRewards` runs below: the ones owned while
         // the set is generated, i.e. BEFORE the auto-collected Elite relic is
         // obtained (`RewardsSet.GenerateWithoutOffering` calls the hook,
         // `RewardsSet.cs:139`; the reward is only taken afterwards). A White
         // Star dropped by this very elite must not add a card reward to it.
         let hook_relics = self.reward_hook_relics();
+        if self.run_state.interactive_rewards {
+            let (base_gold, dropped_potion, bonus_gold) = self
+                .callbacks
+                .roll_combat_gold_and_potion
+                .map(|roll| roll(&mut self.run_state, reward_room_type))
+                .unwrap_or((None, None, 0));
+            let extra_gold = std::mem::take(&mut self.run_state.pending_extra_reward_gold);
+            self.roll_card_reward_options();
+            let card_options = if self.run_state.game_version >= crate::GameVersion::V0_111_0 {
+                self.card_reward_options.clone()
+            } else {
+                Vec::new()
+            };
+            let room_cards = std::mem::take(&mut self.card_reward_options);
+            let room_upg = std::mem::take(&mut self.card_reward_upgraded);
+            let room_ench = std::mem::take(&mut self.card_reward_enchantments);
+            let mut elite_relic = None;
+            if reward_room_type == crate::runstate::RoomType::Elite {
+                let queued = self.run_state.relic_rewards.len();
+                self.run_state.offer_random_relic_rewards(1, &[None]);
+                elite_relic = self.run_state.relic_rewards.get(queued).map(|r| r.relic_id);
+            }
+            let mut extras = extra_rewards.to_vec();
+            if punch_off {
+                extras.extend(self.roll_punch_off_extra_rewards());
+            }
+            self.populate_fixed_extra_gold_rewards();
+            self.populate_hook_rewards(reward_room_type, hook_relics.clone(), false);
+            self.fire_before_combat_reward_offered(
+                reward_room_type,
+                card_options,
+                elite_relic,
+                hook_relics,
+            );
+            self.assemble_interactive_rewards(
+                base_gold,
+                extra_gold,
+                bonus_gold,
+                dropped_potion,
+                room_cards,
+                room_upg,
+                room_ench,
+                &extras,
+            );
+            if punch_off || event_encounter == Some(crate::events::EventEncounter::FakeMerchant) {
+                self.offered_rewards.sort_by_key(|reward| match reward {
+                    OfferedReward::Gold { .. } => 1,
+                    OfferedReward::Potion { .. } => 2,
+                    OfferedReward::Relic { .. } => 3,
+                    OfferedReward::CardReward { .. } => 5,
+                });
+            }
+            self.return_to_rewards_screen = true;
+            self.phase = Phase::Rewards;
+            return ActionResult::Advanced;
+        }
         let potion_dropped = self
             .callbacks
             .apply_combat_gold_and_potion
@@ -3126,6 +3404,15 @@ impl RunManager {
         }
         if elite_relic.is_some() {
             reward_set.push((3, RewardSlot::Other));
+        }
+        if punch_off {
+            let extras = self.roll_punch_off_extra_rewards();
+            self.collect_extra_combat_rewards(&extras);
+            reward_set.extend(
+                extras
+                    .iter()
+                    .map(|r| (extra_reward_set_index(r), RewardSlot::Other)),
+            );
         }
         reward_set.extend(
             extra_rewards
@@ -3445,7 +3732,7 @@ impl RunManager {
         // 7371, v0.107.1). `collect_relics` is set when the set holds an
         // auto-collected relic reward (the Elite's, passed in, or one added
         // above).
-        if collect_relics {
+        if collect_relics && !self.run_state.interactive_rewards {
             self.run_state.drain_relic_rewards_directly();
         }
         added_set
@@ -4197,30 +4484,11 @@ impl RunManager {
             self.advance_after_card_reward();
             return;
         }
-        // Fall-through reached ONLY when nothing above re-entered: the reward
-        // queues drained without surfacing a fresh card/relic select. A
-        // chained POTION reward (PhialHolster's 2 procured potions, queued on
-        // `pending_rewards` by its `AfterObtained`) drains into the belt as a
-        // side effect of the `drain_pending_rewards()` call above WITHOUT
-        // returning a Card sentinel — so none of the three `||` conditions
-        // fire and we never recurse. That side-effect drain is exactly what
-        // settles the grant batch: with PhialHolster's potions cleared,
-        // `pending_rewards` is empty, the last owed Neow relic is in, and
-        // `card_reward_options`/`relic_rewards` are empty, so
-        // `grant_batch_settled()` finally becomes true. Roll the deferred
-        // NeowsBones curse NOW — matching C# `NeowsBones.cs:45-54`, which adds
-        // the curse via `Rng.Niche.NextItem` strictly AFTER
-        // `await RewardsSet().Offer()` returns (i.e. after BOTH granted Neow
-        // relics' `AfterObtained` — including PhialHolster's potion procure —
-        // settle). Without this the curse stays stranded and the deck is
-        // off-by-one (parity neow_deck_size_minus1). Idempotent/safe: the
-        // drain returns immediately when no curse/post-pick-card is pending
-        // (the normal no-defer path), and the curse count is consumed via
-        // `std::mem::take`, so it can never double-roll. This runs only on the
-        // non-recursing fall-through, so it cannot perturb the recursion path
-        // (which `return`s above) nor the already-passing chained-RELIC defer
-        // case (A5P41 SmallCapsule).
         self.drain_post_pick_deck_cards_if_settled();
+        if self.run_state.interactive_rewards && self.return_to_rewards_screen {
+            self.phase = Phase::Rewards;
+            return;
+        }
         // Rewards offered by an intermediate event page have drained: back to
         // the event for its next page (see `route_mid_event_rewards`).
         if std::mem::take(&mut self.resume_event_after_rewards) {
@@ -4306,6 +4574,9 @@ impl RunManager {
             if entering_ancient {
                 self.fire_ancient_room_entered();
             }
+            if std::mem::take(&mut self.pending_boss_act_advance) {
+                self.advance_boss_act();
+            }
             self.phase = Phase::BossRelic;
             return;
         }
@@ -4347,8 +4618,9 @@ impl RunManager {
         // the relic obtain in C# (heal-to-full, then boss relic). Consumes the
         // `pending_boss_act_advance` flag set in the Boss win branch
         // (bead `sts2-rs-jenwp`).
-        let _ = std::mem::take(&mut self.pending_boss_act_advance);
-        self.advance_boss_act();
+        if std::mem::take(&mut self.pending_boss_act_advance) {
+            self.advance_boss_act();
+        }
         self.run_state.relics.push(relic);
         self.run_state.last_obtained_relic = Some(relic);
         // Bead `sts2-rs-wt4w1`: fire the on-obtain channel so boss-relic
@@ -4458,10 +4730,11 @@ impl RunManager {
             // hardcoded 0, so acts 2/3 dropped back to 5 elites at A1+.
             // Fixed per the 2026-06-12 ascension audit (sts2-rs-40ikw.2).
             let ascension_level = i32::from(self.run_state.ascension_level);
+            let game_version = self.run_state.game_version;
             let mut act_map = {
                 let rng = self.run_state.rng.map_rng(act_idx_rng_arg);
                 crate::map_generator::generate_act_map_for(
-                    self.run_state.game_version,
+                    game_version,
                     num_rooms,
                     rng,
                     ascension_level,
@@ -4736,6 +5009,10 @@ impl RunManager {
                 // off `Rewards`. The engine rolls each card reward as it
                 // surfaces, so the restock waits for the screens to drain.
                 let slot = crate::shop::ShopSlot::Relic(idx);
+                if self.deck_pick_pending() {
+                    self.resume_shop_after_rewards = Some(slot);
+                    return ActionResult::Advanced;
+                }
                 let opened_card_reward = self.drain_pending_rewards();
                 if self.run_state.direct_event_relic_grant {
                     let _ = self.run_state.drain_relic_rewards_directly();
@@ -5113,6 +5390,8 @@ impl RunManager {
             {
                 self.phase = Phase::CardReward;
                 self.advance_after_card_reward();
+            } else if self.resume_shop_after_rewards.is_some() {
+                self.advance_after_card_reward();
             } else if self.pending_boss_act_advance
                 && self.boss_relic_options.is_empty()
                 && self.phase == Phase::CardReward
@@ -5270,6 +5549,8 @@ impl RunManager {
             front.is_some_and(|e| e.enchantment != crate::cards::EnchantmentId::Slither);
         let requires_block =
             front.is_some_and(|e| e.enchantment == crate::cards::EnchantmentId::Nimble);
+        let requires_spiral =
+            front.is_some_and(|e| e.enchantment == crate::cards::EnchantmentId::Spiral);
         // `SoulsPower.CanEnchant` (`SoulsPower.cs:12-29`): base CanEnchant
         // (incl. not Unplayable) AND the card's own Exhaust keyword
         // (GraveOfTheForgotten's Confront pick, GH #1054). The candidate has
@@ -5293,6 +5574,9 @@ impl RunManager {
             .iter()
             .enumerate()
             .filter(|(_, c)| {
+                if front.is_some_and(|e| e.enchantment == crate::cards::EnchantmentId::Steady) {
+                    return crate::cards::steady_deck_candidate(c, version);
+                }
                 // Rust `CardType` has no Quest variant (Quest cards are
                 // identified by rarity); Status/Curse covers C#'s
                 // `(uint)(type - 4) <= 2u` exclusion for the live decks.
@@ -5303,6 +5587,7 @@ impl RunManager {
                     // `Nimble.CanEnchant` → `CardModel.GainsBlock` (GH #1021).
                     && (!requires_block || c.gains_block_for(self.run_state.game_version))
                     && (!requires_exhaust || souls_power_keywords_ok(c))
+                    && (!requires_spiral || crate::cards::spiral_deck_candidate(c, version))
                     && restriction
                         .is_none_or(|t| c.card_type == t || secondary == Some(c.card_type))
             })
@@ -5603,8 +5888,17 @@ impl RunManager {
         // event here pre-emptively until the broader sweep lands.)
         let coord_keep = self.run_state.current_room.and_then(|r| r.map_coord);
         let point_keep = self.run_state.current_room.and_then(|r| r.map_point_type);
-        if let Some(resolve) = self.callbacks.resolve_event_at {
-            let _ = resolve(&mut self.run_state, idx);
+        let applied = self
+            .callbacks
+            .resolve_event_at
+            .is_some_and(|resolve| resolve(&mut self.run_state, idx));
+        if self.run_state.interactive_rewards && !applied {
+            return ActionResult::NotImplemented;
+        }
+        if self.run_state.was_abandoned {
+            self.run_state.is_over = true;
+            self.phase = Phase::RunOver;
+            return ActionResult::Advanced;
         }
         // Event HP-loss death: an event option that loses HP (BrainLeech "Rip",
         // RoomFullOfCheese "Search", TheLegendsWereTrue "Slowly Find an Exit",
@@ -5661,6 +5955,9 @@ impl RunManager {
                 let req = self.run_state.event_combat.clone().expect("set");
                 let combat = build(&mut self.run_state, &req);
                 return self.enter_built_combat(combat);
+            }
+            if self.run_state.interactive_rewards {
+                return ActionResult::NotImplemented;
             }
             // No builder wired (raw-core tests): fall through to the legacy
             // instant-resolution path — drop the request and grant any
@@ -5859,6 +6156,7 @@ impl RunManager {
             let result = self.offer_combat_room_rewards(
                 crate::runstate::RoomType::Monster,
                 &req.victory_rewards,
+                Some(req.encounter),
             );
             self.run_state.combat_gold_bounds_override = None;
             return result;
@@ -6056,10 +6354,11 @@ impl RunManager {
             });
         let act_idx_rng_arg = i32::from(new_act).saturating_sub(1);
         let act_idx_gen = i32::from(new_act);
+        let game_version = self.run_state.game_version;
         let mut act_map = {
             let rng = self.run_state.rng.map_rng(act_idx_rng_arg);
             crate::map_generator::generate_act_map_for(
-                self.run_state.game_version,
+                game_version,
                 num_rooms,
                 rng,
                 ascension_level,
@@ -6294,9 +6593,10 @@ impl RunManager {
         // `rooms_generated` so subsequent `initialize_run` calls
         // (re-init paths) don't re-shuffle.
         if !self.run_state.rooms_generated {
-            let version = self.run_state.game_version;
-            let act1 = self.run_state.act1;
-            for (i, act) in self.run_state.acts.iter_mut().enumerate() {
+            let rs = &mut *self.run_state;
+            let version = rs.game_version;
+            let act1 = rs.act1;
+            for (i, act) in rs.acts.iter_mut().enumerate() {
                 // v0.113.0: the same version-aware `own ++ shared` pools
                 // `run_room_gen` shuffles (the legacy static `acts.rs`
                 // lists lack every v0.113-only event).
@@ -6306,14 +6606,11 @@ impl RunManager {
                     } else {
                         act.event_ids.to_vec()
                     };
-                self.run_state
-                    .rng
-                    .up_front
-                    .shuffle_for(version, &mut shuffled);
+                rs.rng.up_front.shuffle_for(version, &mut shuffled);
                 act.event_ids_shuffled = shuffled;
                 act.events_visited = 0;
             }
-            self.run_state.rooms_generated = true;
+            rs.rooms_generated = true;
         }
 
         // Step 6: generate first ActMap. Use the per-act map RNG
@@ -6332,10 +6629,11 @@ impl RunManager {
                 i32::from(a.num_rooms)
             });
         let ascension_level = i32::from(self.ascension_level);
+        let game_version = self.run_state.game_version;
         let mut act_map = {
             let rng = self.run_state.rng.map_rng(act_idx_rng_arg);
             crate::map_generator::generate_act_map_for(
-                self.run_state.game_version,
+                game_version,
                 num_rooms,
                 rng,
                 ascension_level,
@@ -6609,6 +6907,372 @@ impl RunManager {
     #[must_use]
     pub const fn card_offer_can_skip(&self) -> bool {
         self.card_offer_can_skip
+    }
+
+    #[must_use]
+    pub fn offered_rewards(&self) -> &[OfferedReward] {
+        &self.offered_rewards
+    }
+
+    #[must_use]
+    pub fn treasure_state(&self) -> Option<&TreasureRoomState> {
+        self.treasure_state.as_ref()
+    }
+
+    pub fn debug_enter_interactive_treasure(&mut self) {
+        self.run_state.enter_room(crate::runstate::Room::new(
+            crate::runstate::RoomType::Treasure,
+        ));
+        let _ = self.resolve_treasure_room();
+    }
+
+    #[must_use]
+    pub fn event_options(&self) -> Vec<crate::events::EventOptionInfo> {
+        self.callbacks
+            .event_options
+            .map(|f| f(&self.run_state))
+            .unwrap_or_default()
+    }
+
+    fn do_combat_discard_potion(&mut self, potion_slot: usize) -> ActionResult {
+        let Some(combat) = self.combat.as_mut() else {
+            return ActionResult::InvalidForPhase;
+        };
+        if potion_slot >= combat.player.potions.len() {
+            return ActionResult::InvalidForPhase;
+        }
+        let Ok(slot_u8) = u8::try_from(potion_slot) else {
+            return ActionResult::InvalidForPhase;
+        };
+        if matches!(
+            crate::apply(
+                combat,
+                crate::Action::DiscardPotion {
+                    potion_slot: slot_u8
+                }
+            ),
+            crate::StepResult::InvalidTarget
+        ) {
+            return ActionResult::InvalidTarget;
+        }
+        ActionResult::Advanced
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn assemble_interactive_rewards(
+        &mut self,
+        base_gold: Option<i32>,
+        extra_gold: Vec<i32>,
+        bonus_gold: i32,
+        dropped_potion: Option<crate::potions::PotionKind>,
+        room_cards: Vec<crate::cards::CardId>,
+        room_upg: Vec<bool>,
+        room_ench: Vec<crate::cards::CardEnchantments>,
+        extra_rewards: &[crate::runstate::Reward],
+    ) {
+        self.offered_rewards.clear();
+        if let Some(amount) = base_gold.filter(|&a| a > 0) {
+            self.offered_rewards.push(OfferedReward::Gold { amount });
+        }
+        for amount in extra_gold {
+            if amount > 0 {
+                self.offered_rewards.push(OfferedReward::Gold { amount });
+            }
+        }
+        if bonus_gold > 0 {
+            self.offered_rewards
+                .push(OfferedReward::Gold { amount: bonus_gold });
+        }
+        if let Some(kind) = dropped_potion {
+            self.offered_rewards.push(OfferedReward::Potion { kind });
+        }
+        for r in std::mem::take(&mut self.run_state.relic_rewards) {
+            self.offered_rewards.push(OfferedReward::Relic {
+                relic_id: r.relic_id,
+            });
+        }
+        if !room_cards.is_empty() {
+            self.offered_rewards.push(OfferedReward::CardReward {
+                options: room_cards,
+                upgraded: room_upg,
+                enchantments: room_ench,
+            });
+        }
+        for reward in extra_rewards {
+            if matches!(reward, crate::runstate::Reward::Card(card) if !card.options.is_empty()) {
+                self.collect_extra_combat_rewards(std::slice::from_ref(reward));
+            } else {
+                self.push_extra_reward_into_offered(reward.clone());
+            }
+        }
+        self.drain_pending_rewards_into_offered();
+    }
+
+    fn push_extra_reward_into_offered(&mut self, reward: crate::runstate::Reward) {
+        use crate::runstate::Reward;
+        match reward {
+            Reward::Gold { amount } if amount > 0 => {
+                self.offered_rewards.push(OfferedReward::Gold { amount });
+            }
+            Reward::Potion(p) => {
+                let kind = p.potion_kind.or_else(|| {
+                    self.callbacks
+                        .roll_potion_reward_kind
+                        .and_then(|f| f(&mut self.run_state))
+                });
+                if let Some(kind) = kind {
+                    self.offered_rewards.push(OfferedReward::Potion { kind });
+                }
+            }
+            Reward::Relic(r) => {
+                self.offered_rewards.push(OfferedReward::Relic {
+                    relic_id: r.relic_id,
+                });
+            }
+            Reward::Card(mut card_reward) => {
+                if card_reward.options.is_empty() {
+                    if let Some(room) = card_reward.for_room {
+                        if let Some(roll) = self.callbacks.roll_hook_card_reward {
+                            card_reward = roll(&mut self.run_state, room);
+                        }
+                    } else if let Some(roller) = self
+                        .callbacks
+                        .generate_noncombat_card_reward_options
+                        .or(self.callbacks.generate_card_reward_options)
+                    {
+                        card_reward.options = roller(&mut self.run_state);
+                        card_reward.upgraded =
+                            std::mem::take(&mut self.run_state.card_reward_upgraded_flags);
+                        card_reward.enchantments =
+                            std::mem::take(&mut self.run_state.card_reward_enchantments);
+                    }
+                }
+                if !card_reward.options.is_empty() {
+                    self.offered_rewards.push(OfferedReward::CardReward {
+                        options: card_reward.options,
+                        upgraded: card_reward.upgraded,
+                        enchantments: card_reward.enchantments,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn roll_punch_off_extra_rewards(&mut self) -> Vec<crate::runstate::Reward> {
+        use crate::runstate::{PotionReward, RelicReward, Reward};
+        // Fight appends an unpopulated relic and potion in that order. Both
+        // populate after base room rewards, before reward-modifying hooks.
+        let relic = self.run_state.roll_generic_relic_reward();
+        let potion = self
+            .callbacks
+            .roll_potion_reward_kind
+            .and_then(|roll| roll(&mut self.run_state));
+        std::iter::once(Reward::Relic(RelicReward::new(relic)))
+            .chain(potion.map(|kind| {
+                Reward::Potion(PotionReward {
+                    potion_kind: Some(kind),
+                    direct: false,
+                })
+            }))
+            .collect()
+    }
+
+    fn drain_pending_rewards_into_offered(&mut self) {
+        let pending = std::mem::take(&mut self.run_state.pending_rewards);
+        for reward in pending {
+            self.push_extra_reward_into_offered(reward);
+        }
+    }
+
+    fn do_claim_reward(&mut self, idx: usize) -> ActionResult {
+        if idx >= self.offered_rewards.len() {
+            return ActionResult::InvalidForPhase;
+        }
+        let reward = self.offered_rewards.remove(idx);
+        match reward {
+            OfferedReward::Gold { amount } => {
+                self.run_state.gain_gold(amount);
+                ActionResult::Advanced
+            }
+            OfferedReward::Potion { kind } => {
+                let _ = self.run_state.claim_potion_reward(kind);
+                ActionResult::Advanced
+            }
+            OfferedReward::Relic { relic_id } => {
+                self.run_state.obtain_relic(relic_id);
+                if matches!(
+                    relic_id,
+                    crate::RelicId::FrozenEgg
+                        | crate::RelicId::MoltenEgg
+                        | crate::RelicId::ToxicEgg
+                ) {
+                    let egg_slice = [relic_id];
+                    let count = self.offered_rewards.len();
+                    for i in 0..count {
+                        let maybe_slate = match &self.offered_rewards[i] {
+                            OfferedReward::CardReward {
+                                options, upgraded, ..
+                            } => Some((options.clone(), upgraded.clone())),
+                            _ => None,
+                        };
+                        if let Some((opts, upg)) = maybe_slate {
+                            if let Some(new_upg) = self.eggs_over_slate(&egg_slice, &opts, &upg) {
+                                if let OfferedReward::CardReward { upgraded, .. } =
+                                    &mut self.offered_rewards[i]
+                                {
+                                    *upgraded = new_upg;
+                                }
+                            }
+                        }
+                    }
+                }
+                self.drain_pending_rewards_into_offered();
+                for r in std::mem::take(&mut self.run_state.relic_rewards) {
+                    self.offered_rewards.push(OfferedReward::Relic {
+                        relic_id: r.relic_id,
+                    });
+                }
+                if self.surface_pending_bundle() || !self.run_state.pending_card_selects.is_empty()
+                {
+                    self.phase = Phase::CardReward;
+                    self.advance_after_card_reward();
+                }
+                ActionResult::Advanced
+            }
+            OfferedReward::CardReward {
+                options,
+                upgraded,
+                enchantments,
+            } => {
+                self.card_reward_options = options;
+                self.card_reward_upgraded = upgraded;
+                self.card_reward_enchantments = enchantments;
+                self.card_offer_choose_screen = false;
+                self.card_offer_can_skip = true;
+                self.phase = Phase::CardReward;
+                ActionResult::Advanced
+            }
+        }
+    }
+
+    fn do_skip_reward(&mut self, idx: usize) -> ActionResult {
+        if idx >= self.offered_rewards.len() {
+            return ActionResult::InvalidForPhase;
+        }
+        self.offered_rewards.remove(idx);
+        ActionResult::Advanced
+    }
+
+    fn do_proceed_rewards(&mut self) -> ActionResult {
+        self.offered_rewards.clear();
+        self.return_to_rewards_screen = false;
+        self.phase = Phase::CardReward;
+        self.advance_after_card_reward();
+        ActionResult::Advanced
+    }
+
+    fn do_open_treasure(&mut self) -> ActionResult {
+        let Some(ts) = self.treasure_state.as_ref() else {
+            return ActionResult::InvalidForPhase;
+        };
+        if ts.opened {
+            return ActionResult::InvalidForPhase;
+        }
+        if !crate::run_effects::dispatch_should_generate_treasure(&mut self.run_state) {
+            self.treasure_state = Some(TreasureRoomState {
+                opened: true,
+                empty_vetoed: true,
+                gold: 0,
+                relic: None,
+                pending_relic: None,
+            });
+            return ActionResult::Advanced;
+        }
+        let picked = ts.pending_relic;
+        let ascension = self.run_state.ascension_level;
+        let gold_int =
+            crate::runstate::roll_treasure_gold(&mut self.run_state.rng.rewards, ascension);
+        self.run_state.gain_gold(gold_int);
+        let _ = self.run_state.try_complete_spoils_quest();
+        let version = self.run_state.game_version;
+        self.run_state
+            .rng
+            .treasure_room
+            .shuffle_for::<u8>(version, &mut []);
+        if let Some(id) = picked {
+            self.run_state.obtain_relic(id);
+        }
+        self.treasure_state = Some(TreasureRoomState {
+            opened: true,
+            empty_vetoed: false,
+            gold: gold_int,
+            relic: picked,
+            pending_relic: None,
+        });
+        ActionResult::Advanced
+    }
+
+    fn do_proceed_treasure(&mut self) -> ActionResult {
+        let Some(ts) = self.treasure_state.as_ref() else {
+            return ActionResult::InvalidForPhase;
+        };
+        if !ts.opened {
+            return ActionResult::InvalidForPhase;
+        }
+        self.treasure_state = None;
+        let opened_card_reward = self.drain_pending_rewards();
+        if opened_card_reward
+            || !self.run_state.relic_rewards.is_empty()
+            || !self.run_state.pending_card_selects.is_empty()
+            || !self.run_state.pending_bundles.is_empty()
+        {
+            self.phase = Phase::CardReward;
+            self.advance_after_card_reward();
+        } else {
+            self.phase = Phase::MapChoice;
+        }
+        ActionResult::Advanced
+    }
+
+    fn do_crystal_sphere_click(
+        &mut self,
+        tool: crate::events::CrystalSphereTool,
+        x: u8,
+        y: u8,
+    ) -> ActionResult {
+        let Some(click) = self.callbacks.crystal_sphere_click else {
+            return ActionResult::NotImplemented;
+        };
+        if click(&mut self.run_state, tool, x, y) {
+            ActionResult::Advanced
+        } else {
+            ActionResult::InvalidForPhase
+        }
+    }
+
+    fn do_crystal_sphere_proceed(&mut self) -> ActionResult {
+        let Some(proceed) = self.callbacks.crystal_sphere_proceed else {
+            return ActionResult::NotImplemented;
+        };
+        if !proceed(&mut self.run_state) {
+            return ActionResult::InvalidForPhase;
+        }
+        self.run_state.current_event = None;
+        self.run_state.event_state = crate::events::MultiPageEventState::default();
+        let opened = self.drain_pending_rewards();
+        if opened
+            || !self.card_reward_options.is_empty()
+            || !self.run_state.relic_rewards.is_empty()
+            || !self.run_state.pending_card_selects.is_empty()
+            || !self.run_state.pending_bundles.is_empty()
+        {
+            self.phase = Phase::CardReward;
+            self.advance_after_card_reward();
+        } else {
+            self.phase = Phase::MapChoice;
+        }
+        ActionResult::Advanced
     }
 }
 
@@ -14155,64 +14819,6 @@ mod tests {
             rm.run_state.current_room.and_then(|r| r.map_coord),
             Some(coord)
         );
-    }
-
-    /// The `(col, row, type)` of every grid node, for comparing two maps.
-    fn map_nodes(map: &crate::map::ActMap) -> Vec<(i32, i32, crate::map::MapPointType)> {
-        map.grid
-            .iter()
-            .map(|(c, &i)| (c.col, c.row, map.point(i).point_type))
-            .collect()
-    }
-
-    /// The co-op act map, straight from the generator: one room fewer, the
-    /// act's own fresh `act_N_map` stream.
-    fn coop_map(rm: &RunManager, act: u8) -> crate::map::ActMap {
-        let rooms = i32::from(rm.run_state.acts[usize::from(act) - 1].num_rooms);
-        let mut rng = rm.run_state.rng.named(&format!("act_{act}_map"));
-        crate::map_generator::generate_act_map_for(
-            rm.run_state.game_version,
-            rooms,
-            &mut rng,
-            i32::from(rm.run_state.ascension_level),
-            false,
-            i32::from(act),
-            None,
-        )
-    }
-
-    #[test]
-    fn debug_use_coop_maps_rebuilds_the_act_one_room_shorter() {
-        let mut rm = RunManager::new(11, CharacterId::Ironclad);
-        let solo_rooms: Vec<u8> = rm.run_state.acts.iter().map(|a| a.num_rooms).collect();
-        let solo_len = rm.run_state.current_act_map.as_ref().unwrap().map_length;
-
-        rm.debug_use_coop_maps()
-            .expect("a fresh run takes co-op maps");
-
-        let rooms: Vec<u8> = rm.run_state.acts.iter().map(|a| a.num_rooms).collect();
-        assert_eq!(rooms, solo_rooms.iter().map(|r| r - 1).collect::<Vec<_>>());
-        let map = rm.run_state.current_act_map.as_ref().unwrap();
-        assert_eq!(map.map_length, solo_len - 1);
-        assert_eq!(map_nodes(map), map_nodes(&coop_map(&rm, 1)));
-        assert!(
-            rm.debug_use_coop_maps().is_err(),
-            "shortening twice would drop two rooms"
-        );
-    }
-
-    #[test]
-    fn debug_use_coop_maps_reaches_later_acts_on_their_coop_maps() {
-        let mut rm = RunManager::new(11, CharacterId::Ironclad);
-        rm.debug_use_coop_maps().unwrap();
-        let act2 = coop_map(&rm, 2);
-        let coord = act2.points_in_row(1).first().unwrap().coord;
-
-        rm.debug_place_on_map(2, coord, vec![coord], coord.row + 1, 16)
-            .expect("placement onto the co-op act-2 map succeeds");
-
-        let map = rm.run_state.current_act_map.as_ref().unwrap();
-        assert_eq!(map_nodes(map), map_nodes(&act2));
     }
 
     /// GH #806 (PARITY149): a `TryModifyCardRewardOptionsLate` relic stamp

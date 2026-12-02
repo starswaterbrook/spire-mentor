@@ -31,7 +31,7 @@
 /// Pael interactions, the pet at level 0, never fed, no rewards
 /// sacrificed. Pael relics check / mutate these counters via the
 /// run-state accessor methods.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, sts2env_derive::CausalHash)]
 pub struct PaelState {
     /// Pet maturity level. Mirrors a future `pael_pet_level: int` slot.
     /// Incremented by [`crate::runstate::RunState::pael_level_up`];

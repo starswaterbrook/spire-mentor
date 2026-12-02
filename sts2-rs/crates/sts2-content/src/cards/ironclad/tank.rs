@@ -9,11 +9,7 @@ use super::prelude::*;
 /// every other living player. It runs only for a fresh instance; a second
 /// Tank stacks onto the first (`PowerCmd.ModifyAmount`) without it.
 pub(crate) fn play_tank(state: &mut CombatState, _t: Option<CreatureUid>) -> EffectResult {
-    let fresh = state.player_power_amount(PowerKind::Tank) <= 0;
     apply_power_to_player(state, PowerKind::Tank, 1);
-    if fresh {
-        sts2_core::coop::tank_guards_teammates(state, 1);
-    }
     EffectResult::Resolved
 }
 

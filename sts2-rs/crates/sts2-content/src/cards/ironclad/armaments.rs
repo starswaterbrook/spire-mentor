@@ -84,7 +84,7 @@ pub(crate) fn play_armaments(state: &mut CombatState, _t: Option<CreatureUid>) -
                 }
             })
             .collect();
-        state.pending_choice = Some(sts2_core::PendingChoice {
+        state.open_hand_choice(sts2_core::PendingChoice {
             kind: sts2_core::ChoiceKind::UpgradeInHand,
             options,
             min_select: 1,

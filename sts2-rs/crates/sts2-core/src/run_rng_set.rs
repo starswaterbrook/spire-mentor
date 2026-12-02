@@ -145,7 +145,7 @@ const RUN_DRAW_STREAM_SALTS: [u64; RUN_DRAW_STREAM_COUNT] = [
 /// and lives on [`crate::runstate::RunState`] for the run's duration.
 /// Streams are mutable: every `next_*` call on a stream advances *only*
 /// that stream's counter.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct RunRngSet {
     /// C# `RunRngSet.Seed` — the hashed master seed all per-stream salts
     /// mix into. Stored so per-act map RNGs (and per-content RNGs, see

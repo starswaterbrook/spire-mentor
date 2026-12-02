@@ -2,7 +2,7 @@
 use super::prelude::*;
 
 /// Demonic Shield (Uncommon, 0 energy, `AnyAlly`). Lose 1 HP, grant
-/// block to the target teammate (`state.allies`).
+/// block to the target teammate (no-op in solo).
 ///
 /// C# DemonicShield.cs CanonicalVars: `CalculationBase(0) +
 /// CalculationExtra(1) *` `CalculatedBlock.WithMultiplier((card, _) =>
@@ -25,14 +25,7 @@ pub(crate) fn play_demonic_shield(
     state: &mut CombatState,
     _t: Option<CreatureUid>,
 ) -> EffectResult {
-    // C#: the player loses 1 HP (unblockable), then the TARGET teammate
-    // gains block equal to the player's block (`CalculatedBlock = 0 + 1 *
-    // Owner.Creature.Block`), with the player's Dexterity on it.
     self_hp_loss(state, 1);
-    let gain = resolving_preview(state, preview_demonic_shield, None);
-    if let Some(ally) = state.any_ally_card_target() {
-        let _ = sts2_core::card_effects::gain_block_ally(state, ally, gain);
-    }
     EffectResult::Resolved
 }
 

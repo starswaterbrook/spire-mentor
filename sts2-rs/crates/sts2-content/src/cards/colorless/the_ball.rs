@@ -7,11 +7,8 @@ use super::prelude::*;
 /// [decompiled C# omitted — see the cited path]
 ///
 /// `GetResultLocationForCardPlay` sends the played card to a random living
-/// TEAMMATE (`Rng.CombatTargets`), into their draw pile at a random place when
-/// the result was Discard; with no living teammate the default result location
-/// stands. That half is the engine's, not this handler's: the roll is
-/// `sts2_core::coop::roll_result_player` at play start and the move
-/// `sts2_core::coop::hand_over_played_card` when it leaves Play (GH #1017). The
+/// TEAMMATE (`Rng.CombatTargets`); in solo the default result location
+/// stands. The
 /// per-play growth mutates this instance's damage base, which moves with the
 /// card and survives a downgrade exactly like C#'s `AfterDowngraded` re-add.
 pub(crate) fn play_the_ball(state: &mut CombatState, target: Option<CreatureUid>) -> EffectResult {

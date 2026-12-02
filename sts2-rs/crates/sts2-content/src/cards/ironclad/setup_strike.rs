@@ -39,11 +39,12 @@ pub(crate) fn play_setup_strike(
     } else {
         base
     };
-    apply_power_to_player(state, PowerKind::SetupStrike, amt);
     // C# `TemporaryStrengthPower.BeforeApplied`: applying SETUP_STRIKE also
-    // grants the equivalent real Strength for the turn (removed at turn-end
-    // by the SetupStrike `after_turn_end` arm).
+    // grants the equivalent real Strength for the turn before the passive
+    // SetupStrike marker is pushed (removed at turn-end by the SetupStrike
+    // `after_turn_end` arm).
     apply_power_to_player(state, PowerKind::Strength, amt);
+    apply_power_to_player(state, PowerKind::SetupStrike, amt);
     EffectResult::Resolved
 }
 

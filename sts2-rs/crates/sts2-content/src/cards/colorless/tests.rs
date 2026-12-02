@@ -262,7 +262,7 @@ fn seeker_strike_stable_shuffle_key_is_entry_upgraded_not_uid() {
     // C# `FromCombatPile` presents the surfaced options ordered by
     // `(Rarity, Id)` (CardSelectCmd.cs:404-409), so the option order is that
     // presentation sort applied to the StableShuffle-selected subset.
-    let entry_sort = |cards: &[Card], v: &mut Vec<CardUid>| {
+    let entry_sort = |cards: &sts2_core::CardStore, v: &mut Vec<CardUid>| {
         v.sort_by(|&a, &b| {
             let ca = &cards[a.0.get() as usize - 1];
             let cb = &cards[b.0.get() as usize - 1];
@@ -1777,85 +1777,6 @@ pin_registered!(pin_beat_down, BeatDown);
 pin_registered!(pin_anointed, Anointed);
 pin_registered!(pin_intercept_card, InterceptCard);
 
-/// A co-op teammate for the `AnyAlly` cards: `state.allies[0]`.
-fn push_teammate(state: &mut CombatState, block: i32) {
-    state.allies.push(sts2_core::PlayerCombatState {
-        current_hp: 70,
-        max_hp: 70,
-        block,
-        ..sts2_core::PlayerCombatState::default()
-    });
-}
-
-/// Intercept: the block is the player's, the Covered the teammate's -- and
-/// what that costs the player is `InterceptPower`, which doubles the powered
-/// attack damage they take until the enemy turn ends (C# `Intercept.cs`,
-/// `CoveredPower.AfterApplied`, `InterceptPower.ModifyDamageMultiplicative`).
-/// The old self-collapse put Covered on the player, zeroing their hits.
-#[test]
-fn intercept_card_covers_the_teammate_and_doubles_the_players_hits() {
-    use sts2_core::hooks::{modify_damage, CreatureRef, DamageCtx, ValueProps};
-    install_pool();
-    let (mut state, enemy) = fresh_state(CardId::InterceptCard, 0, 9);
-    let player = push_player(&mut state);
-    push_teammate(&mut state, 0);
-    let f = lookup(CardId::InterceptCard).expect("registered");
-    f(&mut state, None);
-    f(&mut state, None); // a second play stays one x2, not x3
-    assert_eq!(creature_power(&state, player, PowerKind::Covered), 0);
-    assert_eq!(creature_power(&state, player, PowerKind::Intercept), 1);
-    assert!(
-        state.allies[0].powers.iter().any(|p| state
-            .powers
-            .get_by_id(p.0)
-            .is_some_and(|p| p.kind == PowerKind::Covered)),
-        "the teammate is Covered"
-    );
-    let hit = |target, props| DamageCtx {
-        dealer: CreatureRef::Enemy(enemy),
-        target,
-        props,
-    };
-    let us = CreatureRef::Player;
-    let mate = CreatureRef::Ally(0);
-    assert_eq!(modify_damage(&state, 6, &hit(us, ValueProps::MOVE)), 12);
-    assert_eq!(modify_damage(&state, 6, &hit(us, ValueProps::UNPOWERED)), 6);
-    assert_eq!(modify_damage(&state, 6, &hit(mate, ValueProps::MOVE)), 0);
-    assert_eq!(
-        modify_damage(&state, 6, &hit(mate, ValueProps::UNPOWERED)),
-        6
-    );
-}
-
-/// Lift gives the block to the teammate, with the player's Dexterity on it
-/// (C# `DexterityPower.ModifyBlockAdditive` gates on the card's owner) but
-/// not the player's Frail (gated on the target).
-#[test]
-fn lift_blocks_the_teammate_with_the_players_dexterity() {
-    use sts2_core::card_effects::apply_power_to_creature;
-    install_pool();
-    let (mut state, _e) = fresh_state(CardId::Lift, 0, 11);
-    let player = push_player(&mut state);
-    apply_power_to_creature(&mut state, player, PowerKind::Dexterity, 2);
-    apply_power_to_creature(&mut state, player, PowerKind::Frail, 1);
-    push_teammate(&mut state, 3);
-    lookup(CardId::Lift).expect("registered")(&mut state, None);
-    assert_eq!(state.allies[0].block, 3 + 11 + 2);
-    assert_eq!(state.player.block, 0, "Lift gives the player nothing");
-    assert!(state.creatures.iter().all(|c| c.block == 0));
-}
-
-/// Mimic: the player gains block equal to the teammate's (C# `Mimic.cs`
-/// `CalculatedBlock = 0 + 1 * target.Block`).
-#[test]
-fn mimic_copies_the_teammates_block() {
-    install_pool();
-    let (mut state, _e) = fresh_state(CardId::Mimic, 0, 0);
-    push_teammate(&mut state, 7);
-    lookup(CardId::Mimic).expect("registered")(&mut state, None);
-    assert_eq!(state.player.block, 7);
-    assert_eq!(state.allies[0].block, 7, "the teammate keeps theirs");
-}
 pin_registered!(pin_seeker_strike, SeekerStrike);
 pin_registered!(pin_rally, Rally);
 pin_registered!(pin_scrawl, Scrawl);
@@ -2270,7 +2191,6 @@ fn teammate_only_cards_leave_the_player_alone() {
     for card in [CardId::BelieveInYou, CardId::CoordinateCard] {
         let (mut state, _e) = fresh_state(card, 0, 0);
         let player = push_player(&mut state);
-        push_teammate(&mut state, 0);
         state.player.energy = 0;
         lookup(card).expect("registered")(&mut state, None);
         assert_eq!(state.player.energy, 0, "{card:?}");

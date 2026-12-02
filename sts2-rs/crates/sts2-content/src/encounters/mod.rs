@@ -256,9 +256,8 @@ impl EncounterDef {
     /// positional `target_index`, which is why getting it wrong is observable
     /// (GH #552).
     ///
-    /// Id-keyed rather than a per-row field for the same reason
-    /// [`Self::pressure_threshold`] is: it keeps the ~80 `EncounterDef`
-    /// literals across the four act tables untouched.
+    /// Id-keyed rather than a per-row field so the ~80 `EncounterDef`
+    /// literals across the four act tables remain untouched.
     #[must_use]
     pub const fn slot_count(&self) -> u8 {
         match self.id.as_bytes() {
@@ -309,29 +308,6 @@ impl EncounterDef {
             b"DECIMILLIPEDE_ELITE" | b"EXOSKELETONS_WEAK" | b"THE_KIN_BOSS" => &[0, 1, 2],
             b"EXOSKELETONS_NORMAL" | b"PHANTASMAL_GARDENERS_ELITE" => &[0, 1, 2, 3],
             _ => &[],
-        }
-    }
-
-    /// Round threshold past which the leaf evaluator's `time_pressure`
-    /// term goes negative — see `sts2_core::eval_features` column
-    /// `time_pressure`. Default `99` (= effectively no pressure); a
-    /// small handful of phase-change / escalating bosses set lower
-    /// thresholds so the search learns to prioritize finishes before
-    /// the boss's bad phases trigger. Encoded as an id-keyed match
-    /// rather than a per-row field so the ~60 `EncounterDef` literals
-    /// across `act{1,2,3}.rs` don't all need to be touched when a
-    /// new threshold is tuned.
-    ///
-    /// Eval consumes [`sts2_core::monster_pressure_threshold`] rather
-    /// than this method (the leaf evaluator has only `CombatState`,
-    /// not the encounter id); the two MUST stay in sync for any
-    /// encounter listed here — a regression test in this crate asserts
-    /// so for `VANTOM_BOSS`. Bead `sts2-rs-ot78`.
-    #[must_use]
-    pub const fn pressure_threshold(&self) -> u16 {
-        match self.id.as_bytes() {
-            b"VANTOM_BOSS" => 5,
-            _ => 99,
         }
     }
 }

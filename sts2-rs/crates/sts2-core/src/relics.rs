@@ -93,6 +93,7 @@ declare_relic_kinds! {
 /// can be paired 1-to-1 with Python's enum iterator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
+#[derive(sts2env_derive::CausalHash)]
 pub enum RelicKind {
     // ── Starter relics ──────────────────────────────────────────────────
     /// Burning Blood — Ironclad's starter relic. At end of combat

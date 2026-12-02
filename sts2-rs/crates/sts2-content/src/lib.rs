@@ -28,7 +28,6 @@ pub mod encounters;
 pub mod events;
 pub mod monster_dispatch;
 pub mod monsters;
-pub mod names;
 pub mod potions;
 pub mod relics;
 pub mod run_bridge;

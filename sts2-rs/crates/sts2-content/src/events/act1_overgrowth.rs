@@ -246,10 +246,9 @@ pub const THE_LEGENDS_FIND_EXIT_DAMAGE: i32 = 8;
 pub const THE_LEGENDS_HP_THRESHOLD: i32 = 10;
 
 fn the_legends_is_allowed(state: &RunState) -> bool {
-    // C# `CurrentActIndex == 0 && deck.Count > 0 && CurrentHp >= 10` ⇒ Act 1 +
-    // ≥10 HP (the deck is non-empty for the whole run). 0-based act → Rust Act 1.
-    // Bead `sts2-rs-1hiht`.
-    state.act_index == 1 && state.current_hp >= THE_LEGENDS_HP_THRESHOLD
+    state.act_index == 1
+        && !state.master_deck.is_empty()
+        && state.current_hp >= THE_LEGENDS_HP_THRESHOLD
 }
 
 fn the_legends_nab_map(state: &mut RunState) -> EventOutcome {
@@ -734,6 +733,8 @@ mod tests {
     fn the_legends_were_true_is_allowed_gates_on_hp() {
         let mut rs = RunState::new();
         rs.current_hp = THE_LEGENDS_HP_THRESHOLD;
+        assert!(!(THE_LEGENDS_WERE_TRUE.is_allowed)(&rs));
+        rs.master_deck.push(sts2_core::cards::Card::pod_defaults());
         assert!((THE_LEGENDS_WERE_TRUE.is_allowed)(&rs));
         rs.current_hp = THE_LEGENDS_HP_THRESHOLD - 1;
         assert!(!(THE_LEGENDS_WERE_TRUE.is_allowed)(&rs));

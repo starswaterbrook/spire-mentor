@@ -76,6 +76,15 @@ pub const POVERTY_ASCENSION_LEVEL: u8 = 3;
 /// Multiplier applied to encounter gold drops at ascension >= 3
 /// (Python `POVERTY_ASCENSION_GOLD_MULTIPLIER = 0.75`).
 pub const POVERTY_ASCENSION_GOLD_MULTIPLIER: f64 = 0.75;
+
+pub fn roll_treasure_gold(rng: &mut crate::dotnet_rng::Rng, ascension: u8) -> i32 {
+    let roll = rng.next_int(42, 52);
+    if ascension >= POVERTY_ASCENSION_LEVEL {
+        (f64::from(roll) * POVERTY_ASCENSION_GOLD_MULTIPLIER).trunc() as i32
+    } else {
+        roll
+    }
+}
 /// Ascension level at which `WearyTraveler` reduces the Ancient-event
 /// entry heal to 80%. Mirrors C# `AscensionLevel.WearyTraveler` (enum
 /// discriminant 2) —
@@ -108,7 +117,7 @@ pub const WEARY_TRAVELER_HEAL_MULTIPLIER: f64 = 0.8;
 /// Sts2-core hosts this enum (rather than re-exporting from
 /// `sts2-content`'s richer `RelicRarity`) because the workspace dep
 /// direction is `content → core`. Bead `sts2-rs-l9vkh` (P9.2.r).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, sts2env_derive::CausalHash)]
 pub enum RelicRarity {
     /// `RelicRarity.COMMON` — base-tier reward relic.
     Common,
@@ -226,7 +235,7 @@ impl RelicRarity {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, sts2env_derive::CausalHash)]
 pub enum RoomType {
     /// Engine-side catch-all when a caller doesn't yet have a real
     /// room category. No Python equivalent.
@@ -261,7 +270,7 @@ pub enum RoomType {
 /// `None` — `enter_room` then skips the visit-registration branch
 /// and preserves the original "set current_room + fire
 /// `after_room_entered`" behaviour.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, sts2env_derive::CausalHash)]
 pub struct Room {
     /// Category of this room.
     pub room_type: RoomType,
@@ -318,7 +327,7 @@ impl Room {
 /// landed today. The umbrella retrofit (`sts2-rs-01o`) will extend
 /// with `rarity`, `picked`, `card_reward_generation_options`, etc.
 /// as the rewards-flow surfaces land.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct CardReward {
     /// Card-id choices on offer for this reward. Index-keyed; the
     /// `modify_card_reward_options_late` hook bus mutates this vector
@@ -394,7 +403,7 @@ impl CardReward {
 /// effect (C# `CardSelectCmd.FromChooseACardScreen(canSkip: true)`), queued
 /// on [`RunState::pending_card_selects`] for the run loop to surface as an
 /// interactive `card_select`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, sts2env_derive::CausalHash)]
 pub struct PendingCardSelect {
     /// The cards on offer (pick at most one).
     pub options: Vec<CardId>,
@@ -491,7 +500,7 @@ impl PendingCardSelect {
 /// the phase, mirroring the `pending_deck_transforms` / `_enchants` deck-op
 /// selects. Used by `RoomFullOfCheese.Gorge` (exactly 2 of 8 Common cards) and
 /// `SeaGlass` (any 0..=15 of 15). Bead `sts2-rs-gorge-select`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, sts2env_derive::CausalHash)]
 pub struct PendingCardGrant {
     /// The freshly-generated cards on offer (in C# generation order).
     pub options: Vec<Card>,
@@ -621,7 +630,7 @@ impl CardRewardGenerationOptions {
 ///
 /// `WongosMysteryTicket` pushes one of these per relic on its 5-combat
 /// trigger (see audit doc row).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct RelicReward {
     /// The specific relic on offer.
     pub relic_id: RelicId,
@@ -663,7 +672,7 @@ impl RelicReward {
 /// is empty by default (the dispatcher fills in `potion_id` when the
 /// rarity / RNG surface lands), but pre-rolled rewards can supply an
 /// explicit `potion_id` via [`Self::with_id`]. Bead `sts2-rs-ib04`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct PotionReward {
     /// Optional pre-rolled potion kind. `None` means "the dispatcher
     /// rolls one at drain time" (matches the unspecified-id Python
@@ -724,7 +733,7 @@ impl PotionReward {
 /// `count` cards out of `options`; the resolution path will land
 /// alongside the run-side `PendingChoice` analogue. Bead
 /// `sts2-rs-70anj.3.14`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct UpgradeCardsReward {
     /// Number of cards the player upgrades from `options`.
     pub count: usize,
@@ -759,7 +768,7 @@ impl UpgradeCardsReward {
 /// `after_selected` callback in Python is not ported at this pin —
 /// the ~2 relics that use it are not yet body-filled in Rust. Bead
 /// `sts2-rs-2v8y2`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct EnchantCardsReward {
     /// Enchantment to apply (typed; Python carries a string id).
     pub enchantment: EnchantmentId,
@@ -801,7 +810,7 @@ impl EnchantCardsReward {
 /// picked card). The player picks cards one at a time and then confirms; the
 /// deck does not change until the confirm, which transforms all picks at once
 /// in original deck order. See [`RunState::pending_claws_selection`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, sts2env_derive::CausalHash)]
 pub struct PendingClawsSelection {
     /// The legal picks in deck order: original master-deck index paired with
     /// the Maul it becomes (built when the select opens, as C# builds each
@@ -821,7 +830,7 @@ pub struct PendingClawsSelection {
 /// Bird/Torus queue a Basic-only filter with a FIXED replacement (C#
 /// `FromDeckGeneric(c => c.IsTransformable && c.Rarity == Basic)` then
 /// `CardCmd.TransformTo<Peck/ToricToughness>` — no RNG read).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct PendingDeckTransform {
     /// Restrict the pick pool to Basic-rarity deck cards (rarity resolved
     /// via the registered [`crate::lookup_card_rarity_rank`] fn; falls
@@ -856,7 +865,7 @@ pub struct PendingDeckTransform {
 /// type is not Status/Curse/Quest, with no existing enchantment, and a
 /// concrete energy cost (`cost >= 0` excludes both Unplayable sentinels
 /// and X-cost, which Slither's override rejects).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct PendingDeckEnchant {
     /// Enchantment to stamp on the picked card.
     pub enchantment: EnchantmentId,
@@ -891,7 +900,7 @@ pub struct PendingDeckEnchant {
 /// `EnchantCards`) will be added by the umbrella bead `sts2-rs-01o`
 /// as each downstream relic body needs them. `UpgradeCards` landed
 /// in bead `sts2-rs-70anj.3.14`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub enum Reward {
     /// Card-pick reward — the player chooses 1-of-N card-id options.
     Card(CardReward),
@@ -956,7 +965,7 @@ pub const PUMPKIN_CANDLE_KINDLE_AMOUNT: i32 = 5;
 /// the per-variant payload locally without churning every call site.
 ///
 /// Bead `sts2-rs-ekf4j`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, sts2env_derive::CausalHash)]
 pub enum RestSiteOption {
     /// Heal floor(max_hp * 0.3). Always available.
     Rest,
@@ -1152,7 +1161,7 @@ impl RestSiteOption {
 /// `display_name` are duplicated from the encounter pool so display
 /// code (the `full_map` boss label) doesn't need to re-resolve the
 /// pool.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct PinnedActBoss {
     /// 1-based act index this pin belongs to.
     pub act_index: u8,
@@ -1171,7 +1180,7 @@ pub struct PinnedActBoss {
     pub display_name: &'static str,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, sts2env_derive::CausalHash)]
 pub struct RunState {
     /// Reward queue. The combat-end / rest-site / event-room reward
     /// fan-out pushes onto this; the modify_* hook channels mutate it
@@ -1367,9 +1376,7 @@ pub struct RunState {
     /// / Necrobinder starting-gold constant in
     /// `characters/all.py`). Bead `sts2-rs-xqvn`.
     ///
-    /// Mutate through [`Self::gain_gold`] (positive or negative
-    /// delta) or [`Self::apply_pending_combat_gold_loss`] for DEBT
-    /// drain (bead `sts2-rs-3bie`).
+    /// Mutate through [`Self::gain_gold`] (positive or negative delta).
     pub gold: i32,
 
     /// Per-relic counter store for run-side relics. Mirrors the
@@ -1595,7 +1602,7 @@ pub struct RunState {
     /// Mutated via [`Self::append_to_map_point_history`] (typically as
     /// a side-effect of [`Self::add_visited_coord`]); queried via
     /// [`Self::count_map_point_history_entries`]. Bead `sts2-rs-2c0ze`.
-    pub map_point_history: Vec<crate::map::MapPointHistoryEntry>,
+    pub map_point_history: crate::history::History<crate::map::MapPointHistoryEntry>,
 
     /// `coord.row + 1` for the most recent visited coord, or `0`
     /// before any visit in the current act. Cleared at act-advance.
@@ -1868,6 +1875,10 @@ pub struct RunState {
     /// Default `false` keeps the queued-reward flow the Python-parity tests
     /// pin; the workbench opts in at construction.
     pub direct_event_relic_grant: bool,
+    pub interactive_rewards: bool,
+    pub interactive_treasure: bool,
+    pub interactive_crystal_sphere: bool,
+    pub active_crystal_sphere: Option<crate::events::ActiveCrystalSphere>,
 
     /// Set on first map-generation, used by Python to guard re-rolling
     /// the layout. Mirrors Python `RunState._rooms_generated: bool`
@@ -1953,12 +1964,6 @@ pub struct RunState {
     /// (the per-run mutable mirror of `ALL_ACTS`).
     pub acts: Vec<crate::acts::ActConfig>,
 
-    /// The act maps are co-op sized (one room fewer per act):
-    /// `RunManager::debug_use_coop_maps` shortened `acts`. Reconstruction
-    /// only (the live advisor rebuilding a co-op run); `false` everywhere
-    /// else.
-    pub coop_maps: bool,
-
     /// Card-reward rarity roller with rolling pity offset. Mirrors
     /// Python `RunState.card_rarity_odds` (`run_state.py:1410`). Reset
     /// rare-threshold offset on rare roll, growth-capped on non-rare;
@@ -1991,6 +1996,8 @@ pub struct RunState {
     /// event-room card choices, deck-pick rewards). Bead
     /// `sts2-rs-70anj.3.13`.
     pub pending_choice: Option<crate::PendingChoice>,
+    pub choice_parent: crate::choice_protocol::ParentRef,
+    pub pending_choice_deck_indices: Vec<usize>,
 
     /// Multi-stream named RNG bundle. Mirrors Python
     /// `RunState.rng: RunRngSet` at
@@ -2107,6 +2114,7 @@ pub struct RunState {
     /// (`sts2-rl-agent@01c094d:sts2_env/run/run_state.py`). Bead
     /// `sts2-rs-8i1kn` (P9.2.g.3).
     pub player_won: bool,
+    pub was_abandoned: bool,
 
     /// A10 DoubleBoss flag. Mirrors Python `RunState.has_double_boss`
     /// (`sts2-rl-agent@01c094d:sts2_env/run/run_state.py:1420,1545`).
@@ -2225,7 +2233,7 @@ impl Default for RunState {
             // Bead `sts2-rs-2c0ze`: map-traversal trackers (Python pin
             // `run_state.py:1393-1400`). All zero / empty at run-start.
             visited_map_coords: Vec::new(),
-            map_point_history: Vec::new(),
+            map_point_history: crate::history::History::new(),
             act_floor: 0,
             total_floor: 0,
             monster_combats_this_act: 0,
@@ -2255,6 +2263,10 @@ impl Default for RunState {
             pending_potion_swaps: Vec::new(),
             potions_overflow_dropped: 0,
             direct_event_relic_grant: false,
+            interactive_rewards: false,
+            interactive_treasure: false,
+            interactive_crystal_sphere: false,
+            active_crystal_sphere: None,
             rooms_generated: false,
             visited_event_ids: std::collections::BTreeSet::new(),
             // Bead `sts2-rs-4aunm`: identity ascension + no map
@@ -2270,7 +2282,6 @@ impl Default for RunState {
             // per-run mutable Vec so the future events-visited counter
             // can increment per act.
             acts: crate::acts::all_acts().to_vec(),
-            coop_maps: false,
             // Bead `sts2-rs-jyfvu`: pity-counter rarity roller defaults
             // to ascension 0 (identity at the current pin). Tests /
             // future ascension wiring construct via
@@ -2284,6 +2295,8 @@ impl Default for RunState {
             // ChoicesParadox, event rooms) open it via
             // `request_card_choice`.
             pending_choice: None,
+            choice_parent: crate::choice_protocol::ParentRef::Setup,
+            pending_choice_deck_indices: Vec::new(),
             // Bead sts2-rs-ewm6b (P9.1.g): per-stream named RNGs
             // seeded from master 0 by default. Tests overriding seed
             // can reassign `rng` post-construction.
@@ -2314,6 +2327,7 @@ impl Default for RunState {
             // default to `false` (run in progress).
             is_over: false,
             player_won: false,
+            was_abandoned: false,
             // Bead `sts2-rs-oyzw5`: A10 DoubleBoss flag defaults off;
             // `RunManager::with_ascension` flips it on at asc ≥ 10.
             has_double_boss: false,
@@ -2597,6 +2611,13 @@ impl RunState {
     /// but on the `treasure_room` stream).
     pub fn roll_reward_relic_rarity(&mut self) -> RelicRarity {
         roll_relic_rarity(&mut self.rng.rewards)
+    }
+
+    /// Populate a generic native RelicReward, including the empty-bag fallback.
+    pub fn roll_generic_relic_reward(&mut self) -> RelicId {
+        let rarity = self.roll_reward_relic_rarity();
+        self.pop_relic_from_grab_bag(rarity)
+            .unwrap_or(RelicId::Circlet)
     }
 
     /// Drop the first `relic_id` from the player's inventory — C#
@@ -2946,12 +2967,15 @@ impl RunState {
         // behind, so the next fight's unique-HP rolls differed.
         let layout = event_id.combat_layout_monsters();
         if !layout.is_empty() {
-            let _ = crate::monsters::roll_unique_max_hps_for(
+            let hps = crate::monsters::roll_unique_max_hps_for(
                 layout,
                 &mut self.rng.niche,
                 self.ascension_level,
                 self.game_version,
             );
+            if event_id == crate::events::EventId::PunchOff {
+                self.event_state.punch_off_max_hps = Some([hps[0], hps[1]]);
+            }
         }
     }
 
@@ -4114,6 +4138,7 @@ impl RunState {
         let len_u8 = u8::try_from(options.len()).expect("len capped at 255 above");
         let max_clamped = max_select.min(len_u8).max(1);
         let min_clamped = min_select.min(max_clamped);
+        self.pending_choice_deck_indices.clear();
         self.pending_choice = Some(crate::PendingChoice {
             kind,
             options,
@@ -4140,13 +4165,9 @@ impl RunState {
     /// discretion (forced choice — `candidates.len() <= max_count`),
     /// return `false` and let the caller auto-pick all.
     ///
-    /// The `candidates` slice carries `(master_deck_idx, card_id,
-    /// upgraded)` tuples; only `card_id` + `upgraded` survive into
-    /// [`crate::ChoiceOption`]. The resolver
-    /// [`Self::resolve_paels_tooth_stash`] matches options back to
-    /// master_deck entries by first-match on `(card_id, upgraded)` —
-    /// duplicate copies of the same card are interchangeable for
-    /// PaelsTooth's stash purpose.
+    /// The `candidates` carry `(master_deck_idx, card_id, upgraded)` tuples.
+    /// The parallel index table preserves physical deck identity even when
+    /// duplicate models have different enchantments.
     ///
     /// Bead `sts2-rs-n7tha`.
     pub fn open_paels_tooth_stash_choice(
@@ -4166,18 +4187,22 @@ impl RunState {
                 source_pile: None,
             })
             .collect();
-        self.request_card_choice(
+        let opened = self.request_card_choice(
             crate::ChoiceKind::PaelsToothStash,
             options,
             max_count,
             max_count,
             false,
-        )
+        );
+        if opened {
+            self.pending_choice_deck_indices =
+                candidates.iter().map(|(index, _, _)| *index).collect();
+        }
+        opened
     }
 
     /// Resolve the open `PaelsToothStash` choice. For each chosen
-    /// option, finds the first matching master-deck card by
-    /// `(card_id, upgraded)`, clones it into
+    /// option, uses its captured physical master-deck index, clones it into
     /// [`Self::paels_tooth_stored`], and removes it from
     /// [`Self::master_deck`]. Returns `true` on success.
     ///
@@ -4200,20 +4225,29 @@ impl RunState {
         {
             return false;
         }
-        let Some(chosen) = self.resolve_pending_card_choice(selected_indices) else {
+        let to_remove = selected_indices
+            .iter()
+            .map(|index| {
+                self.pending_choice_deck_indices
+                    .get(usize::from(*index))
+                    .copied()
+                    .filter(|index| *index < self.master_deck.len())
+            })
+            .collect::<Option<Vec<_>>>();
+        let Some(mut to_remove) = to_remove else {
             return false;
         };
-        // Match each ChoiceOption to a master_deck index by
-        // (card_id, upgraded), claiming each index at most once.
-        let mut to_remove: Vec<usize> = Vec::with_capacity(chosen.len());
-        for opt in &chosen {
-            if let Some(idx) = self.master_deck.iter().enumerate().find_map(|(i, c)| {
-                (c.card_id == opt.card_id && c.upgraded == opt.upgraded && !to_remove.contains(&i))
-                    .then_some(i)
-            }) {
-                to_remove.push(idx);
-            }
+        if to_remove
+            .iter()
+            .enumerate()
+            .any(|(i, index)| to_remove[..i].contains(index))
+        {
+            return false;
         }
+        if self.resolve_pending_card_choice(selected_indices).is_none() {
+            return false;
+        }
+        self.pending_choice_deck_indices.clear();
         // Stage clones, then remove in reverse-index order so earlier
         // indices stay valid.
         for &idx in &to_remove {
@@ -4387,7 +4421,40 @@ impl RunState {
         rarity: RelicRarity,
         filter: impl Fn(RelicId) -> bool,
     ) -> Option<RelicId> {
-        let (bucket, idx, picked) = self.find_relic_in_grab_bag(rarity, &filter, &[])?;
+        let pick = self.find_relic_in_grab_bag(rarity, &filter, &[], true)?;
+        Some(self.take_relic_from_grab_bag(pick))
+    }
+
+    /// Native unrestricted front pull: apply run eligibility but not an ownership
+    /// filter, and return the factory's fallback relic when the bag is exhausted.
+    pub fn pull_unrestricted_relic_from_front(&mut self, rarity: RelicRarity) -> RelicId {
+        self.pull_factory_relic_from_front(rarity, |_| true)
+    }
+
+    pub fn pull_factory_relic_from_front(
+        &mut self,
+        rarity: RelicRarity,
+        filter: impl Fn(RelicId) -> bool,
+    ) -> RelicId {
+        self.find_relic_in_grab_bag(rarity, &filter, &[], false)
+            .map(|pick| self.take_relic_from_grab_bag(pick))
+            .unwrap_or(RelicId::Circlet)
+    }
+
+    pub fn peek_factory_relic_from_front(
+        &self,
+        rarity: RelicRarity,
+        filter: impl Fn(RelicId) -> bool,
+    ) -> RelicId {
+        self.find_relic_in_grab_bag(rarity, &filter, &[], false)
+            .map(|(_, _, picked)| picked)
+            .unwrap_or(RelicId::Circlet)
+    }
+
+    fn take_relic_from_grab_bag(
+        &mut self,
+        (bucket, idx, picked): (Option<RelicRarity>, usize, RelicId),
+    ) -> RelicId {
         match bucket {
             Some(bucket_rarity) => {
                 self.relic_grab_bag_by_rarity
@@ -4400,7 +4467,7 @@ impl RunState {
         }
         self.relic_grab_bag.retain(|&r| r != picked);
         self.remove_relic_from_shared_grab_bag(picked);
-        Some(picked)
+        picked
     }
 
     /// What [`Self::pop_relic_from_grab_bag_where`] WOULD return, without
@@ -4423,12 +4490,12 @@ impl RunState {
         filter: impl Fn(RelicId) -> bool,
         excluded: &[RelicId],
     ) -> Option<RelicId> {
-        self.find_relic_in_grab_bag(rarity, &filter, excluded)
+        self.find_relic_in_grab_bag(rarity, &filter, excluded, true)
             .map(|(_, _, picked)| picked)
     }
 
     /// The single grab-bag walk both the pop and the peek run: the first entry
-    /// of `rarity`'s fallback chain that is unowned, un-`excluded` and passes
+    /// of `rarity`'s fallback chain that is eligible, un-`excluded` and passes
     /// `filter`, else the first such entry of the fallback vec.
     ///
     /// Returns `(bucket rarity or None for the fallback vec, index, id)` so the
@@ -4438,10 +4505,10 @@ impl RunState {
         rarity: RelicRarity,
         filter: &impl Fn(RelicId) -> bool,
         excluded: &[RelicId],
+        skip_owned: bool,
     ) -> Option<(Option<RelicRarity>, usize, RelicId)> {
-        let owned: std::collections::BTreeSet<RelicId> = self.relics.iter().copied().collect();
         let eligible = |id: &RelicId| {
-            !owned.contains(id)
+            (!skip_owned || !self.relics.contains(id))
                 && !excluded.contains(id)
                 && self.is_relic_allowed(*id)
                 && filter(*id)
@@ -5513,25 +5580,6 @@ impl RunState {
         // (`DollysMirror.cs:21-22`) — a deck add with the full hooks.
         self.add_card_to_deck_with_hooks(clone, crate::relic_effects::AddSource::RelicGain);
         true
-    }
-
-    /// DEAD / obsolete (TODO: remove with `CombatState::pending_run_gold_loss`).
-    /// This drains `combat.pending_run_gold_loss`, but that accumulator
-    /// is no longer written: DEBT's turn-end gold loss now mutates the
-    /// live `combat.gold` directly (C# `Debt.OnTurnEndInHand` ->
-    /// `PlayerCmd.LoseGold`), and `exit_combat` reconciles run gold via
-    /// `rs.gold = combat.gold`. This fn has NO production caller — only
-    /// the unit tests below reference it. Kept temporarily to keep the
-    /// fix diff small; safe to delete alongside the field.
-    pub fn apply_pending_combat_gold_loss(&mut self, combat: &mut crate::CombatState) -> i32 {
-        let intent = combat.pending_run_gold_loss;
-        combat.pending_run_gold_loss = 0;
-        if intent <= 0 {
-            return 0;
-        }
-        let applied = intent.min(self.gold);
-        self.gain_gold(-applied);
-        applied
     }
 
     /// Decrement [`Self::current_hp`] by `amount` (clamped to `0`),
@@ -8726,63 +8774,6 @@ mod tests {
         // No-op deltas are safe.
         rs.gain_potion_slots(0);
         assert_eq!(rs.max_potion_slots, 0);
-    }
-
-    /// Bead `sts2-rs-flfyp`: apply_pending_combat_gold_loss with a
-    /// negative intent. Per runstate.rs:677-686, the queue is zeroed
-    /// BEFORE the `intent <= 0` early-return check (lines 679 + 680),
-    /// so a negative intent silently clears the queue and returns 0
-    /// without touching gold. A future drive-by reordering the
-    /// zero-clear to AFTER the check would leak the negative value
-    /// into the next drain attempt.
-    #[test]
-    fn apply_pending_combat_gold_loss_negative_intent_clears_queue_returns_zero() {
-        let mut rs = RunState::new();
-        let starting_gold = rs.gold;
-        let mut combat = crate::CombatState {
-            pending_run_gold_loss: -42,
-            ..crate::CombatState::default()
-        };
-        let applied = rs.apply_pending_combat_gold_loss(&mut combat);
-        assert_eq!(applied, 0, "negative intent returns 0");
-        assert_eq!(rs.gold, starting_gold, "gold untouched");
-        assert_eq!(
-            combat.pending_run_gold_loss, 0,
-            "queue drained even on negative intent (idempotency invariant)"
-        );
-    }
-
-    /// Bead `sts2-rs-3bie`: DEBT-discarded gold-loss intent draining.
-    /// Mirrors Python `combat.py:2403-2405`:
-    /// `gold = max(0, gold - min(intent, gold))`.
-    #[test]
-    fn apply_pending_combat_gold_loss_clamps_at_current_gold() {
-        let mut rs = RunState::new();
-        rs.gold = 15;
-
-        let mut combat = crate::CombatState {
-            pending_run_gold_loss: 10,
-            ..crate::CombatState::default()
-        };
-
-        let applied = rs.apply_pending_combat_gold_loss(&mut combat);
-
-        assert_eq!(applied, 10, "loses exactly 10 when gold >= intent");
-        assert_eq!(rs.gold, 5);
-        assert_eq!(combat.pending_run_gold_loss, 0, "queue drained");
-
-        // Second DEBT discard accumulates 10 more, then drain caps at
-        // available 5 (Python's max(0, gold - min(intent, gold)) clamp).
-        combat.pending_run_gold_loss = 10;
-        let applied = rs.apply_pending_combat_gold_loss(&mut combat);
-        assert_eq!(applied, 5, "clamps to remaining gold");
-        assert_eq!(rs.gold, 0);
-        assert_eq!(combat.pending_run_gold_loss, 0);
-
-        // Third drain on zero intent is a no-op.
-        let applied = rs.apply_pending_combat_gold_loss(&mut combat);
-        assert_eq!(applied, 0);
-        assert_eq!(rs.gold, 0);
     }
 
     /// Bead `sts2-rs-sj8ph` (1/2): `gain_potion_slots` is a pure

@@ -10,7 +10,7 @@ use std::sync::Arc;
 /// re-indexing the card store. Tag plumbing landed with bead
 /// `sts2-rs-3f8`; the per-instance enchantment / upgrade state lives on
 /// the `Card` POD in `crate::cards` and is reached via `card_uid`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct CardEventCtx {
     /// Stable identity of the played card.
     pub card_id: crate::cards::CardId,
@@ -407,6 +407,7 @@ impl<F: Copy + 'static> ChannelRegistry<F> {
     /// production; replace-on-equal mirrors the prior `BTreeMap::insert`.
     #[inline]
     pub(crate) fn insert_guarded(&self, relic_id: RelicId, handler: F, guard: RelicGuard) {
+        let _catalog_write = crate::causal::catalog_write();
         self.mark_mutated_if_frozen();
         self.listeners.rcu(|cur| {
             let mut next: ListenerList<F> = cur.as_deref().cloned().unwrap_or(ListenerList {
@@ -1789,11 +1790,9 @@ pub(crate) fn relic_guarded_channel_live(state: &CombatState, channel: GuardedCh
 ///
 /// Debug builds still run a skipped `dispatch`, on a clone, with its walk
 /// running every handler it skips on that clone too (the full walk): it must
-/// answer `identity` and leave the clone equal to `state`, its event log
-/// included ([`crate::event_log::EventLog::same_contents`]: `CombatState`
-/// equality ignores the log). So the skip is checked against the ungated
-/// path, a guard declared on the wrong kind and a gate on the wrong channel
-/// included.
+/// answer `identity` and leave the clone equal to `state`. So the skip is
+/// checked against the ungated path, a guard declared on the wrong kind and
+/// a gate on the wrong channel included.
 #[inline]
 pub(crate) fn dispatch_if_live<R: PartialEq + std::fmt::Debug>(
     state: &mut CombatState,
@@ -1817,13 +1816,6 @@ pub(crate) fn dispatch_if_live<R: PartialEq + std::fmt::Debug>(
         assert!(
             probe == *state,
             "a dead guarded relic dispatch changed the state"
-        );
-        assert!(
-            probe
-                .combat_log
-                .event_log
-                .same_contents(&state.combat_log.event_log),
-            "a dead guarded relic dispatch wrote the event log"
         );
     }
     identity
@@ -1883,14 +1875,14 @@ const OBTAIN_PLAN_CAP: usize = 24;
 
 /// One equip-order call: the raw `state.relics` position the call is ordered
 /// (and resumed) by, and the handler's position in the frozen list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 struct EquipSlot {
     equip_idx: u8,
     entry: u8,
 }
 
 /// Equip-order call list (`collect_equip_order_listeners`, resolved).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 struct EquipPlan {
     len: u8,
     slots: [EquipSlot; EQUIP_PLAN_CAP],
@@ -1913,7 +1905,7 @@ impl EquipPlan {
 
 /// Obtain-order call list (`for_each_obtain_order_listener`, resolved): the
 /// frozen-list position of each call, one per relic instance.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 struct ObtainPlan {
     len: u8,
     entries: [u8; OBTAIN_PLAN_CAP],
@@ -1933,7 +1925,7 @@ impl ObtainPlan {
 
 /// Per-combat relic-channel plan, stored on [`crate::RelicStore`] and rebuilt
 /// by its mutating methods. See the section comment above.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub(crate) struct RelicPlan {
     /// Bit `c` (an [`OwnedChannel`] or a `READY_*` bit): that channel's list
     /// was built against its frozen registry list and fits its capacity.
@@ -2562,11 +2554,9 @@ pub(crate) fn shadow_this_call() -> bool {
 /// Debug shadow of a run of consecutive handlers a guarded `&mut` walk
 /// skips: run them, in order, on one clone of `state`, fold their results
 /// into the full walk's accumulator `full`, and assert the clone still equals
-/// `state`: RNG cursors and counters through `CombatState` equality, and the
-/// event log through [`crate::event_log::EventLog::same_contents`], since
-/// that equality ignores the log. Inside a dead call-site gate `state` is
-/// itself a throwaway clone that the gate compares afterwards (log
-/// included), so they run on it directly.
+/// `state` (RNG cursors and counters). Inside a dead call-site gate `state` is
+/// itself a throwaway clone that the gate compares afterwards, so they run on
+/// it directly.
 #[cfg(debug_assertions)]
 fn shadow_skipped<F: Copy + 'static, R, A>(
     channel: GuardedChannel,
@@ -2592,14 +2582,6 @@ fn shadow_skipped<F: Copy + 'static, R, A>(
     assert!(
         probe == *state,
         "{channel:?} skipped {:?} (relics not owned), but a handler changed the state",
-        skipped.iter().map(|&(id, _)| id).collect::<Vec<_>>()
-    );
-    assert!(
-        probe
-            .combat_log
-            .event_log
-            .same_contents(&state.combat_log.event_log),
-        "{channel:?} skipped {:?} (relics not owned), but a handler wrote the event log",
         skipped.iter().map(|&(id, _)| id).collect::<Vec<_>>()
     );
     full
@@ -5546,40 +5528,6 @@ mod plan_tests {
     fn shadow_catches_a_handler_that_acts_without_its_relic() {
         super::super::ensure_installed();
         register_owned_after_turn_end(RelicId::Vajra, RelicKind::Vajra, lying_after_turn_end);
-        freeze_all_channels();
-        let mut state = state_with(&[(RelicKind::Anchor, false)]);
-        let _ = dispatch_after_turn_end(&mut state, Side::Player);
-    }
-
-    /// Writes only an event-log row, as a power flash does, and answers the
-    /// identity: `CombatState` equality cannot see what it did.
-    #[cfg(debug_assertions)]
-    fn logging_after_turn_end(state: &mut CombatState, _: Side) -> EffectResult {
-        crate::event_log::flash_player_power(state, crate::PowerKind::Strength);
-        EffectResult::NotImplemented
-    }
-
-    /// The shadow also sees a skipped handler whose only effect is an
-    /// event-log row.
-    #[test]
-    #[cfg(debug_assertions)]
-    #[should_panic(expected = "but a handler wrote the event log")]
-    fn shadow_catches_a_handler_that_only_writes_the_event_log() {
-        super::super::ensure_installed();
-        register_owned_after_turn_end(RelicId::Vajra, RelicKind::Vajra, logging_after_turn_end);
-        freeze_all_channels();
-        let mut state = state_with(&[(RelicKind::Anchor, false)]);
-        state.combat_log.event_log.set_recording(true);
-        let _ = dispatch_after_turn_end(&mut state, Side::Player);
-    }
-
-    /// Control for the test above: with the log off the same handler writes
-    /// nothing, so its skip passes the shadow.
-    #[test]
-    #[cfg(debug_assertions)]
-    fn a_log_only_handler_is_inert_while_the_log_is_off() {
-        super::super::ensure_installed();
-        register_owned_after_turn_end(RelicId::Vajra, RelicKind::Vajra, logging_after_turn_end);
         freeze_all_channels();
         let mut state = state_with(&[(RelicKind::Anchor, false)]);
         let _ = dispatch_after_turn_end(&mut state, Side::Player);

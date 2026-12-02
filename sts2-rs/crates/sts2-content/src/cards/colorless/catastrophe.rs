@@ -152,7 +152,10 @@ fn catastrophe_run(state: &mut CombatState, catastrophe: CardUid, done: u32) {
             // `iters` carries the iterations already run and `uids[0]` the
             // Catastrophe whose count bounds the rest.
             resume.continuation = Some(sts2_core::AutoPlayLoopCont {
-                resume_fn: catastrophe_resume,
+                resume_fn: sts2_core::continuation::AutoplayCallback::new(
+                    "continuation/catastrophe",
+                    catastrophe_resume,
+                ),
                 iters: n,
                 uids: smallvec::smallvec![catastrophe],
                 force_exhaust: false,
@@ -165,7 +168,7 @@ fn catastrophe_run(state: &mut CombatState, catastrophe: CardUid, done: u32) {
 
 /// Resume entry point stored on [`sts2_core::AutoPlayLoopCont`]: run the
 /// Catastrophe iterations still owed. Bead `sts2-rs-cata-suspend`.
-fn catastrophe_resume(state: &mut CombatState, cont: &sts2_core::AutoPlayLoopCont) {
+pub(crate) fn catastrophe_resume(state: &mut CombatState, cont: &sts2_core::AutoPlayLoopCont) {
     if let Some(&catastrophe) = cont.uids.first() {
         catastrophe_run(state, catastrophe, cont.iters);
     }

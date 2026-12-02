@@ -290,20 +290,17 @@ fn arm_reattach_dead_state(state: &mut CombatState, dead: CreatureUid) {
 ///
 /// The revive itself is already modeled, in `combat_loop::enemy_turn_exec`
 /// step 2.5: a 0-HP Illusion carrier is healed to `max_hp` and that consumes
-/// its turn. Only the telegraph was missing, which made every reviving illusion
-/// show a stale intent to the player (and to the mirror) for a full round.
-/// FOGMOG's EyeWithTeeth and Vantom's Parafrights are the live repros — the
-/// wire reports `Heal` on the corpse while the engine still showed the
-/// pre-death `Attack`.
+/// its turn. The AI now owns the actual forced REVIVE_MOVE and its displaced
+/// follow-up; its current state, Heal intent and move history remain coherent.
 ///
 /// Scoped exactly like [`remove_debuffs_from_dead_illusion`] (the sibling
 /// `AfterDeath` witness that C# runs just *before* this one): gated on the DEAD
 /// creature owning `Illusion`, not on any Illusion existing. Stamping the
-/// intent does not admit the corpse to `acting_enemies` — that snapshot gates
+/// forced move does not admit the corpse to `acting_enemies` — that snapshot gates
 /// on `current_hp > 0 || is_acting_reattach_corpse`, neither of which a 0-HP
-/// illusion satisfies — so this is telegraph-only and changes no line of play.
+/// illusion satisfies — so revival consumes the turn without an extra attack.
 /// Step 2.5's revive re-rolls the follow-up intent once `current_hp > 0`.
-fn arm_illusion_revive_telegraph(state: &mut CombatState, dead: CreatureUid) {
+fn arm_illusion_revive(state: &mut CombatState, dead: CreatureUid) {
     // Perf gate: no live Illusion power ⇒ the carrier check is provably false.
     if !state
         .powers
@@ -324,7 +321,14 @@ fn arm_illusion_revive_telegraph(state: &mut CombatState, dead: CreatureUid) {
     if !carries_illusion {
         return;
     }
-    state.creatures[idx].intent = Some(crate::Intent::Heal);
+    let creature = &mut state.creatures[idx];
+    if let Some(ai) = creature.ai.as_mut() {
+        if ai.arm_illusion_revive() {
+            creature.intent = ai.current_move().intents.first().cloned();
+        }
+    } else {
+        creature.intent = Some(crate::Intent::Heal);
+    }
 }
 
 /// C# `TestSubject.TriggerDeadState` (`TestSubject.cs:167-172`) calls
@@ -332,7 +336,7 @@ fn arm_illusion_revive_telegraph(state: &mut CombatState, dead: CreatureUid) {
 /// `new MoveState("RESPAWN_MOVE", RespawnMove, new HealIntent(), new
 /// BuffIntent())` (`TestSubject.cs:193`). So an Adaptable corpse telegraphs its
 /// respawn from the moment it dies — the same shape as
-/// [`arm_illusion_revive_telegraph`], in the third revive family.
+/// [`arm_illusion_revive`], in the third revive family.
 ///
 /// The engine advances its move machine onto RESPAWN at *revive* time
 /// (`combat_loop::enemy_turn_exec` step 2.6) rather than at death, so between
@@ -614,74 +618,7 @@ pub fn compute_modified_damage_flashing(
     card: Option<CardId>,
 ) -> i32 {
     let final_damage = compute_modified_damage(state, dealer, target, raw_damage, props, card);
-    if crate::event_log::armed(state) {
-        // Recomputing the relic-additive fold rather than threading it out of
-        // `compute_modified_damage`: it is a pure function of the same
-        // arguments, and this whole branch is cold (armed only).
-        let relic_additive_md_ctx = crate::relic_effects::ModifyDamageCtx {
-            dealer: dealer.to_creature_uid(state),
-            target,
-            base_damage: raw_damage,
-            props,
-            card,
-            card_uid: originating_card_uid(state, card),
-        };
-        let base = raw_damage.saturating_add(
-            crate::relic_effects::dispatch_modify_damage_additive(state, &relic_additive_md_ctx),
-        );
-        flash_damage_amount_modifiers(state, dealer, CreatureRef::Enemy(target), base, props);
-    }
     final_damage
-}
-
-/// Fire `Hook.AfterModifyingDamageAmount` for one resolved hit — the
-/// `PowerFlashed` half of `CreatureCmd.cs:262`, which sits between
-/// `Hook.ModifyDamage` and `Hook.BeforeDamageReceived`.
-///
-/// Emission only. `base_after_relic_additive` must be the SAME number the hit's
-/// own `hooks::modify_damage` call received — i.e. `raw_damage` with the
-/// `relic_effects` additive already folded in — because the cap stage's
-/// listener selection is defined against the amount that pipeline produced.
-/// Passing the un-folded raw damage would light the wrong powers on any board
-/// carrying a damage relic. [`hooks::damage_amount_flashes`] carries the
-/// selection rule and the reasoning behind it.
-///
-/// Gated on the event log being armed, like `flash_power` itself — so under
-/// search this is one branch and no listener walk. That is why the selection
-/// walk it calls is allowed to be a second, cold traversal rather than
-/// something threaded through `modify_damage`'s hot single-pass fold.
-///
-/// Not called from any preview: `preview_damage_to_player`,
-/// `cards::preview`, `player_modified_card_damage` and the staged card preview
-/// in `sts2-py` all run the same pipeline to show a number, and the game
-/// dispatches this hook only from `CreatureCmd.Damage` with
-/// `CardPreviewMode.None`.
-pub fn flash_damage_amount_modifiers(
-    state: &mut CombatState,
-    dealer: CreatureRef,
-    target: CreatureRef,
-    base_after_relic_additive: i32,
-    props: ValueProps,
-) {
-    if !crate::event_log::armed(state) {
-        return;
-    }
-    let ctx = hooks::DamageCtx {
-        dealer,
-        target,
-        props,
-    };
-    for (owner, kind) in hooks::damage_amount_flashes(state, base_after_relic_additive, &ctx) {
-        match owner {
-            CreatureRef::Player => crate::event_log::flash_player_power(state, kind),
-            CreatureRef::Enemy(uid) => crate::event_log::flash_power(state, uid, kind),
-            // An ally's powers can reach the fold, but no ally-owned Intangible
-            // / HardToKill / Slow exists at v0.107.1 and `flash_power` is
-            // keyed on a creature uid an ally slot does not carry. Dropping it
-            // is the same choice `LogCreature` makes elsewhere.
-            CreatureRef::Ally(_) | CreatureRef::Nobody => {}
-        }
-    }
 }
 
 /// Apply an already-[`compute_modified_damage`]'d `final_damage` to `target`,
@@ -731,7 +668,6 @@ pub(crate) fn describe_dealer_for_trace(state: &CombatState, dealer: CreatureRef
 fn describe_dealer(state: &CombatState, dealer: CreatureRef) -> String {
     match dealer {
         CreatureRef::Player => "player".to_string(),
-        CreatureRef::Ally(i) => format!("ally:{i}"),
         CreatureRef::Enemy(uid) => match state.creatures.iter().find(|c| c.id == uid.0) {
             Some(c) => format!("enemy:{}", c.monster_id.0),
             None => format!("enemy:#{}", uid.0.get()),
@@ -877,8 +813,6 @@ fn apply_damage_with_final_impl(
     };
 
     if unblocked > 0 && !bypass_hp_loss_cap {
-        flash_intangible_on_target(state, hp_lost_ctx.target);
-        flash_hardened_shell_on_target(state, hp_lost_ctx.target);
     }
 
     // Step 5: write HP loss.
@@ -935,28 +869,6 @@ fn apply_damage_with_final_impl(
     // Game-style event log (C# `DamageReceivedEntry`), recorded at the same
     // pin and for the same reason: this row is THIS hit, before any death
     // teardown or AfterDeath sibling reaction appends its own.
-    if crate::event_log::armed(state) {
-        let receiver = crate::event_log::LogCreature::of_uid(state, target);
-        // A dealer-less hit (Poison's `CreatureCmd.Damage(.., null, null)`)
-        // is a source-less entry, as in C#.
-        let dealer_who = (!matches!(dealer, crate::hooks::CreatureRef::Nobody))
-            .then(|| crate::event_log::LogCreature::of_dealer(state, dealer));
-        crate::event_log::record(
-            state,
-            crate::event_log::EventLogEntry::DamageReceived {
-                dealer: dealer_who,
-                receiver,
-                // C# `DamageResult.UnblockedDamage` — what got past block and
-                // the modify pipeline, UNCLAMPED. `hp_loss` (the clamped
-                // write) would silently under-report an overkill; the HP pair
-                // below already carries the actual write.
-                unblocked: modified_hp_loss,
-                blocked,
-                hp_before: pre_hp,
-                hp_after: post_hp,
-            },
-        );
-    }
     // C# fires `Hook.AfterCurrentHpChanged(target, -UnblockedDamage)` for every
     // result before `AfterDamageGiven` and the `Kill` (CreatureCmd.cs:402-405),
     // so the player's Osty losing HP to a direct hit — a Thorns reflect off a
@@ -1198,7 +1110,7 @@ fn apply_damage_with_final_impl(
 /// received/given hooks, then (outside a batch) the kill's relic `AfterDeath`
 /// walk and death-power tail. A multi-target call runs every target's HP loss
 /// before any of these (see [`with_deferred_enemy_deaths`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct HitTail {
     dealer: CreatureRef,
     target: CreatureUid,
@@ -1289,25 +1201,6 @@ fn finish_hit_tail_body(state: &mut CombatState, tail: &HitTail) {
     // the Underworld's owner. The seated player is the dealer, so only a
     // teammate waiting in their seat can hold the Underworld that answers.
     let total = blocked.saturating_add(hp_loss);
-    let players_hit = match dealer {
-        CreatureRef::Player => true,
-        CreatureRef::Enemy(uid) => state.player.pet_uid == Some(uid),
-        _ => false,
-    };
-    if players_hit && props.is_powered() && total > 0 {
-        crate::coop::each_unseated_holder(state, crate::PowerKind::Underworld, |state, amount| {
-            // The owner, now seated, is the applier (`base.Owner`), as for
-            // ReaperForm's Doom.
-            crate::card_effects::apply_power_to_creature_with_applier(
-                state,
-                target,
-                crate::PowerKind::Doom,
-                total.saturating_mul(amount),
-                state.player.creature_uid,
-            );
-        });
-    }
-
     // Bead `sts2-rs-6jk` (j87-a): parallel relic_effects channel. The
     // `DamageGivenCtx` payload uses non-optional `CreatureUid` for both
     // slots, so we skip the dispatch entirely if either ref can't resolve
@@ -1413,7 +1306,7 @@ fn kill_after_death_powers(state: &mut CombatState, target: CreatureUid, dead_si
     // `HealIntent` is what the corpse telegraphs until it revives. Ordered
     // after the strip above to match C#, where `RemoveAllPowersAfterDeath`
     // runs before the `AfterDeath` witnesses.
-    arm_illusion_revive_telegraph(state, target);
+    arm_illusion_revive(state, target);
     // C# `RemoveAllPowersAfterDeath` on a TestSubject corpse strips Enrage
     // (and any player debuff) so the form-1/form-2 corpse holds only its
     // survivor powers while it awaits the next-turn RESPAWN revive
@@ -1534,9 +1427,6 @@ fn kill_relic_after_death(state: &mut CombatState, target: CreatureUid, dead_sid
     };
     crate::run_nonblocking_hook(state, |state| {
         let _ = crate::relic_effects::dispatch_after_death(state, &ctx);
-        crate::coop::seat_pass(state, &ctx, |state, ctx| {
-            let _ = crate::relic_effects::dispatch_after_death(state, ctx);
-        });
         hooks::dispatch_after_death_cards(state, &ctx);
     });
 }
@@ -1840,81 +1730,6 @@ pub(crate) fn hp_lost_after_osty_buffer(
         amount = 0;
     }
     amount
-}
-
-/// C# `IntangiblePower.AfterModifyingHpLostAfterOsty` (`IntangiblePower.cs:37`)
-/// flashes here — the same precedent as [`decrement_buffer_on_target`]'s
-/// `BufferPower.AfterModifyingHpLostAfterOsty`: the paired "After" hook takes
-/// no target/amount parameter of its own, so C# fires it whenever the
-/// hp-lost pipeline ran for a creature that owns the power, regardless of
-/// whether the cap actually reduced anything. Rust's `modify_hp_lost` /
-/// `modify_hp_lost_pre_osty` are read-only folds and cannot emit, so — like
-/// the Buffer decrement — the flash lands post-pipeline, under whatever guard
-/// the caller already uses to run the pipeline at all, rather than a guard of
-/// its own. Two callers, and their guards are NOT the same predicate:
-///
-/// - enemy side (`apply_damage_with_final_impl`, `damage.rs:760`):
-///   `unblocked > 0 && !bypass_hp_loss_cap`. Both halves are load-bearing.
-///   `bypass_hp_loss_cap` is the direct-kill path (C# `LoseHpInternal`) and
-///   it skips the ENTIRE `ModifyHpLost` pipeline — no cap, no Buffer absorb,
-///   no relic fold (`damage.rs:722`) — so an Intangible or HardenedShell
-///   owner taken out by a doom kill must not flash either.
-/// - player side ([`crate::combat_loop::apply_damage_to_player`], `:4890`):
-///   `unblocked > 0` alone. That path calls `hooks::modify_hp_lost_pre_osty`
-///   directly rather than through this module's `apply_damage_with_final`,
-///   and has no `bypass_hp_loss_cap` at all (grep: the identifier does not
-///   occur anywhere in `combat_loop.rs`).
-pub(crate) fn flash_intangible_on_target(state: &mut CombatState, target: CreatureRef) {
-    flash_hp_lost_cap_power_on_target(state, target, crate::PowerKind::Intangible);
-}
-
-/// [`flash_intangible_on_target`]'s generalization: C# `HardenedShellPower.cs:47`
-/// (`AfterModifyingHpLostBeforeOsty`) is the SAME shape of paired "After" hook
-/// with no target/amount of its own, tied to `ModifyHpLostBeforeOstyLate`
-/// rather than `ModifyHpLostAfterOsty` — but Rust folds BOTH C# methods into
-/// the same [`hooks::modify_hp_lost_cap`] per-listener fold (see that arm's
-/// `HardenedShell` branch), consumed by the same `modify_hp_lost` /
-/// `modify_hp_lost_pre_osty` pipelines. The BeforeOsty/AfterOsty split is a C#
-/// timing distinction Rust's single cap fold does not reproduce, so the same
-/// post-pipeline flash site serves both powers identically.
-pub(crate) fn flash_hardened_shell_on_target(state: &mut CombatState, target: CreatureRef) {
-    flash_hp_lost_cap_power_on_target(state, target, crate::PowerKind::HardenedShell);
-}
-
-fn flash_hp_lost_cap_power_on_target(
-    state: &mut CombatState,
-    target: CreatureRef,
-    kind: crate::PowerKind,
-) {
-    if !crate::event_log::armed(state) {
-        return;
-    }
-    if !state.powers.present_kinds().contains(kind) {
-        return;
-    }
-    // Collect candidates first — same reasoning as `decrement_buffer_on_target`.
-    let candidates: smallvec::SmallVec<[std::num::NonZeroU32; 4]> = state
-        .powers
-        .iter()
-        .filter(|p| p.kind == kind)
-        .map(|p| p.id)
-        .collect();
-    let owns = candidates.into_iter().any(|pid| {
-        hooks::owner_of_listener(state, hooks::ListenerRef::Power(crate::PowerUid(pid)))
-            == Some(target)
-    });
-    if !owns {
-        return;
-    }
-    match target {
-        CreatureRef::Player => {
-            crate::event_log::flash_player_power(state, kind);
-        }
-        CreatureRef::Enemy(uid) => {
-            crate::event_log::flash_power(state, uid, kind);
-        }
-        CreatureRef::Ally(_) | CreatureRef::Nobody => {}
-    }
 }
 
 /// Resolve a [`CreatureUid`] to its index in `state.creatures`. The arena is
@@ -4217,7 +4032,7 @@ mod tests {
         state.creatures[0].current_hp = 0;
         state.creatures[0].intent = Some(crate::Intent::Attack { damage: 16 });
 
-        arm_illusion_revive_telegraph(&mut state, dead);
+        arm_illusion_revive(&mut state, dead);
 
         assert_eq!(
             state.creatures[0].intent,
@@ -4274,7 +4089,7 @@ mod tests {
         state.creatures[1].current_hp = 0;
         state.creatures[1].intent = Some(crate::Intent::Attack { damage: 16 });
 
-        arm_illusion_revive_telegraph(&mut state, dead);
+        arm_illusion_revive(&mut state, dead);
 
         assert_eq!(
             state.creatures[1].intent,

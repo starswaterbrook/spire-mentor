@@ -62,10 +62,10 @@ use super::{apply_power_to_player_via_legacy_surface, apply_signed_power_to_play
 fn noisebot_noise_effect(state: &mut CombatState, _owner: CreatureUid) {
     use sts2_core::card_effects::PileKind;
     // Co-op: every player the move targets gets these cards.
-    sts2_core::coop::each_player(state, |state| {
+    if !state.is_over {
         let _ = crate::cards::status::spawn_dazed(state, PileKind::Discard);
         let _ = crate::cards::status::spawn_dazed_into_draw_random(state);
-    });
+    }
 }
 
 /// Guardbot GUARD_MOVE: give 15 block to every alive Fabricator on the
@@ -106,11 +106,11 @@ fn guardbot_guard_effect(state: &mut CombatState, _owner: CreatureUid) {
 fn mecha_knight_flamethrower_effect(state: &mut CombatState, _owner: CreatureUid) {
     use sts2_core::card_effects::PileKind;
     // Co-op: every player the move targets gets these cards.
-    sts2_core::coop::each_player(state, |state| {
+    if !state.is_over {
         for _ in 0..4 {
             let _ = crate::cards::status::spawn_burn(state, PileKind::Hand);
         }
-    });
+    }
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -383,9 +383,9 @@ fn turret_operator_reload_effect(state: &mut CombatState, owner: CreatureUid) {
 /// (`monster_power_effects::hex_after_applied`).
 fn spectral_knight_hex_effect(state: &mut CombatState, owner: CreatureUid) {
     // Co-op: each player's Hex records this knight.
-    sts2_core::coop::each_player(state, |state| {
+    if !state.is_over {
         spectral_knight_hex_effect_seated(state, owner);
-    });
+    }
 }
 
 /// [`spectral_knight_hex_effect`] for the seated player alone.
@@ -472,11 +472,11 @@ fn slimed_berserker_leeching_hug_effect(state: &mut CombatState, owner: Creature
 fn slimed_berserker_vomit_ichor_effect(state: &mut CombatState, _owner: CreatureUid) {
     use sts2_core::card_effects::PileKind;
     // Co-op: every player the move targets gets these cards.
-    sts2_core::coop::each_player(state, |state| {
+    if !state.is_over {
         for _ in 0..10 {
             let _ = crate::cards::status::spawn_slimed(state, PileKind::Discard);
         }
-    });
+    }
 }
 
 /// Stabbot STAB applies `Frail(1)` to the player after its attack.
@@ -671,7 +671,7 @@ fn aeonglass_increasing_intensity_effect(state: &mut CombatState, owner: Creatur
     // 3. Add `wither_amount` Withers; the generated-for-combat dispatch
     // matches each to the new upgrade count (`AfterCardGeneratedForCombat`).
     // Co-op: every player the move targets gets these cards.
-    sts2_core::coop::each_player(state, |state| {
+    if !state.is_over {
         for _ in 0..wither_amount {
             let uid = crate::cards::status::spawn_wither(state, PileKind::Discard);
             // v0.113 adds each Wither at `CardPilePosition.Random`
@@ -680,7 +680,7 @@ fn aeonglass_increasing_intensity_effect(state: &mut CombatState, owner: Creatur
                 state.insert_card_into_discard_pile(uid, true);
             }
         }
-    });
+    }
     // 4. Grant self Strength = base + AdditionalStrength(count_before).
     sts2_core::card_effects::apply_power_to_creature(
         state,
@@ -1685,11 +1685,11 @@ fn return_possessed_stat(state: &mut CombatState, kind: PowerKind, stolen: i32) 
         return;
     }
     if stolen > 0 && state.player.creature_uid.is_some() {
-        sts2_core::coop::each_player(state, |state| {
+        if !state.is_over {
             if let Some(uid) = state.player.creature_uid {
                 sts2_core::card_effects::apply_power_to_creature(state, uid, kind, stolen);
             }
-        });
+        }
     } else {
         apply_signed_power_to_player(state, kind, stolen);
     }
@@ -2088,9 +2088,9 @@ fn magi_knight_power_shield_effect(state: &mut CombatState, owner: CreatureUid) 
 /// all upgraded cards and marking them for re-upgrade on power removal.
 fn magi_knight_dampen_effect(state: &mut CombatState, owner: CreatureUid) {
     // Co-op: each player's Dampen records this knight and downgrades their cards.
-    sts2_core::coop::each_player(state, |state| {
+    if !state.is_over {
         magi_knight_dampen_effect_seated(state, owner);
-    });
+    }
 }
 
 /// [`magi_knight_dampen_effect`] for the seated player alone.
@@ -2751,11 +2751,11 @@ fn test_subject_burning_growl_effect(state: &mut CombatState, owner: CreatureUid
         test_subject::BURNING_GROWL_BURN_COUNT,
     );
     // Co-op: every player the move targets gets these cards.
-    sts2_core::coop::each_player(state, |state| {
+    if !state.is_over {
         for _ in 0..burns {
             let _ = crate::cards::status::spawn_burn(state, PileKind::Discard);
         }
-    });
+    }
     let strength = crate::ascension_scaling::scaled_buff(
         state.ascension,
         state.game_version,
@@ -2874,8 +2874,6 @@ pub(crate) fn adaptable_after_death(state: &mut CombatState, owner: CreatureUid)
     } else {
         test_subject::third_form_hp(state.ascension)
     };
-    // `Creature.ScaleHpForMultiplayer(baseRespawnHp, …)` (TestSubject.cs:342).
-    let form_hp = sts2_core::coop::scale_for_players(state, form_hp);
 
     // Revive: set max_hp and current_hp to the new form HP, clear block.
     // C# `Revive(baseRespawnHp)`:
@@ -3228,7 +3226,7 @@ mod tests {
         adaptable_after_death(&mut state, owner);
 
         let mut ai = state.creatures[0].ai.clone().expect("ai");
-        assert_eq!(ai.move_history(), ["BITE", "SKULL_BASH", "BITE"]);
+        assert_eq!(ai.move_history(), &["BITE", "SKULL_BASH", "BITE"]);
         ai.set_owner(owner);
         assert_eq!(ai.roll_move_with_combat_seeded(0, &state).id, "MULTI_CLAW");
         assert_eq!(
@@ -4712,7 +4710,7 @@ mod tests {
         assert_eq!(ai.wire_move_log().as_slice(), logged);
         let mut ai = ai.clone();
         ai.on_move_performed();
-        assert_eq!(ai.move_history(), logged);
+        assert_eq!(ai.move_history(), &logged);
     }
 
     /// Negative path for `sts2-rs-6g4v4`: the listener ignores deaths of

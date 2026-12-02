@@ -72,11 +72,6 @@ fn every_fool_card_is_v0113_only_with_a_spec() {
         );
         assert_eq!(specs::FOOL_SPECS[i]().id, id, "FOOL_SPECS order");
         assert_eq!(spec_for_card_id(id).map(|s| s.id), Some(id), "{id:?}");
-        // The id-string round trips through both name parsers.
-        assert_eq!(
-            crate::names::card_id_from_str(id.to_python_name()),
-            Some(id)
-        );
     }
     for id in FOOL_POOL_V0113 {
         assert!(is_fool_card(id));

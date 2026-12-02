@@ -400,6 +400,9 @@ fn install_sly_keywords() {
 /// Idempotent alias for [`install_default_registry`]. Convenient for tests
 /// that need the registry populated but don't care which beads contributed.
 pub fn ensure_installed() {
+    if sts2_core::causal::catalog_sealed() {
+        return;
+    }
     install_default_registry();
 }
 

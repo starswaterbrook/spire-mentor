@@ -76,6 +76,9 @@ pub fn install_default_registry() {
 /// tests that need the registry populated but don't care which beads
 /// contributed.
 pub fn ensure_installed() {
+    if sts2_core::causal::catalog_sealed() {
+        return;
+    }
     install_default_registry();
 }
 
@@ -106,7 +109,6 @@ mod tests {
     /// re-install must not panic or double-register (the typed channels
     /// overwrite the same fn-ptr on re-register).
     #[test]
-    #[serial_test::serial(relic_registry)]
     fn install_default_registry_is_idempotent() {
         ensure_installed();
         ensure_installed();

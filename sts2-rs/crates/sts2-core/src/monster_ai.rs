@@ -18,7 +18,7 @@ pub type EffectFn = fn(&mut CombatState, CreatureUid);
 /// transition check (the memcmp cost in the 2026-08-17 playout callgrind).
 /// Constructors still ACCEPT a `BTreeMap` (the content builders are
 /// unchanged); it is compiled into this table at spawn.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, sts2env_derive::CausalHash)]
 pub struct StateTable {
     /// Sorted by id — exactly a `BTreeMap`'s iteration order.
     entries: Vec<(StateId, MonsterState)>,
@@ -103,7 +103,7 @@ impl std::ops::Index<&str> for StateTable {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, sts2env_derive::CausalHash)]
 pub enum MoveRepeatType {
     CanRepeatForever,
     CanRepeatXTimes,
@@ -111,16 +111,18 @@ pub enum MoveRepeatType {
     UseOnlyOnce,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, sts2env_derive::CausalHash)]
+#[causal(state = self.id)]
 pub struct MoveState {
     pub id: StateId,
+    #[causal(definition = "effect")]
     pub effect: EffectFn,
     pub intents: SmallVec<[Intent; 4]>,
     pub follow_up: Option<StateId>,
     pub must_perform_once: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, sts2env_derive::CausalHash)]
 pub struct WeightedBranch {
     pub state_id: StateId,
     pub repeat_type: MoveRepeatType,
@@ -130,7 +132,7 @@ pub struct WeightedBranch {
 }
 
 impl WeightedBranch {
-    fn effective_weight(&self, state_log: &[StateId]) -> f64 {
+    fn effective_weight(&self, state_log: &crate::history::History<StateId>) -> f64 {
         match self.repeat_type {
             MoveRepeatType::UseOnlyOnce => {
                 if state_log.contains(&self.state_id) {
@@ -156,9 +158,12 @@ impl WeightedBranch {
         }
 
         if self.cooldown > 0 {
-            let window = state_log.len().min(usize::from(self.cooldown));
-            let recent = &state_log[state_log.len() - window..];
-            if recent.contains(&self.state_id) {
+            if state_log
+                .iter()
+                .rev()
+                .take(usize::from(self.cooldown))
+                .any(|state| *state == self.state_id)
+            {
                 return 0.0;
             }
         }
@@ -167,7 +172,7 @@ impl WeightedBranch {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, sts2env_derive::CausalHash)]
 pub struct RandomBranchState {
     pub id: StateId,
     pub branches: SmallVec<[WeightedBranch; 4]>,
@@ -205,6 +210,20 @@ pub enum ConditionFn {
     CounterAware(fn(&CombatState, CreatureUid, i32) -> bool),
 }
 
+impl crate::causal::CausalHash for ConditionFn {
+    fn causal_feed(
+        &self,
+        writer: &mut crate::causal::CausalWriter<'_>,
+    ) -> Result<(), crate::causal::CausalError> {
+        writer.tag("ConditionFn");
+        match self {
+            Self::Stateless(function) => writer.predicate("stateless", *function as usize),
+            Self::OwnerAware(function) => writer.predicate("owner", *function as usize),
+            Self::CounterAware(function) => writer.predicate("counter", *function as usize),
+        }
+    }
+}
+
 impl ConditionFn {
     /// Resolve the predicate against the combat state, threading the
     /// AI's owning creature uid and per-instance counter when known.
@@ -226,19 +245,20 @@ impl ConditionFn {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, sts2env_derive::CausalHash)]
 pub struct ConditionalBranch {
     pub condition: ConditionFn,
     pub state_id: StateId,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, sts2env_derive::CausalHash)]
+#[causal(state = self.id)]
 pub struct ConditionalBranchState {
     pub id: StateId,
     pub branches: SmallVec<[ConditionalBranch; 4]>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, sts2env_derive::CausalHash)]
 pub enum MonsterState {
     Move(MoveState),
     RandomBranch(RandomBranchState),
@@ -255,45 +275,7 @@ impl MonsterState {
     }
 }
 
-/// Lookahead entry returned by [`MonsterAi::peek_intents`]. Bead
-/// `sts2-rs-6pzjm` — wide-eval feature feeder.
-///
-/// `certainty ∈ [0.0, 1.0]` is the product of per-step branch
-/// probabilities encountered while walking from the current state to
-/// the move that emitted this intent. `1.0` means a deterministic
-/// chain (linear or always-true conditional). Use as a feature weight
-/// or as a confidence input to the value head.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PeekedIntent {
-    pub intent: crate::monsters::Intent,
-    pub certainty: f32,
-    /// 1-indexed turn offset from now. `step=1` is the immediately-next
-    /// intent the AI will fire; `step=2` is the turn after that, etc.
-    /// Bead `sts2-rs-h5nf6` (6pzjm.1) — lets the wide-eval feeder group
-    /// peek entries into per-turn lookahead columns without re-walking
-    /// the state machine.
-    pub step: u8,
-}
-
-/// One turn of [`MonsterAi::forecast_after_current`]: the move the machine is
-/// predicted to telegraph `step` turns after its current one.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ForecastStep {
-    /// Turns after the current telegraph, from 1: step 1 is the move rolled
-    /// at the end of the coming enemy turn.
-    pub step: u8,
-    /// The predicted move's state id.
-    pub move_id: StateId,
-    /// That move's intents, in declaration order (empty for a move that
-    /// telegraphs nothing).
-    pub intents: SmallVec<[Intent; 4]>,
-    /// The product of the weight shares of every `RandomBranch` pick on the
-    /// walk from the current telegraph to this move: `1.0` along a
-    /// deterministic chain, `0.0` once a pick had no positive weight.
-    pub certainty: f32,
-}
-
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, sts2env_derive::CausalHash)]
 pub struct MonsterAi {
     /// The moveset state machine. Wrapped in an `Arc` (perf 2026-07-05):
     /// the map is built once per monster at spawn and only rarely mutated
@@ -317,7 +299,7 @@ pub struct MonsterAi {
     /// remove) can only ever make reads fall back to the string lookup —
     /// never return the wrong state.
     current_idx: u32,
-    state_log: SmallVec<[StateId; 16]>,
+    state_log: crate::history::History<StateId>,
     performed_first_move: bool,
     /// Whether the initial state has been resolved against the RUN's
     /// `monster_ai` stream yet (as opposed to the throwaway rng
@@ -402,32 +384,22 @@ pub struct MonsterAi {
     ///
     /// Bead `sts2-rs-79tv9` (dvqa1.2). Scope:
     /// docs/audits/2026-05-29-dvqa1-after-death-dispatch-scope.md.
+    #[causal(definition = "after_death")]
     pub after_death: Option<fn(&mut CombatState, CreatureUid, CreatureUid)>,
 }
 
-/// The per-instance move-machine state a wire dict carries (#1181), for
-/// [`MonsterAi::restore_wire_instance_state`]. `log` is in the wire
-/// convention ([`MonsterAi::wire_move_log`]). The C# producers send `log`,
-/// `performed_first_move` and `performed`; only the engine's own dicts carry
-/// `forced`, `counter` and `forced_next`.
-#[derive(Clone, Debug, Default)]
-pub struct WireInstanceState<'a> {
-    pub log: &'a [StateId],
-    pub performed_first_move: Option<bool>,
-    pub performed: Option<bool>,
-    pub forced: Option<bool>,
-    pub counter: Option<i32>,
-    pub forced_next: Option<StateId>,
-}
-
 impl MonsterAi {
+    pub fn detach_history(&mut self) {
+        self.state_log = self.state_log.detached_clone();
+    }
+
     pub fn new(states: BTreeMap<StateId, MonsterState>, initial: StateId) -> Self {
         let mut ai = Self {
             states: std::sync::Arc::new(StateTable::from(states)),
             initial,
             current: initial,
             current_idx: 0,
-            state_log: SmallVec::new(),
+            state_log: crate::history::History::new(),
             performed_first_move: false,
             initial_resolved: false,
             performed_at_least_once: false,
@@ -461,7 +433,7 @@ impl MonsterAi {
             initial,
             current: initial,
             current_idx: 0,
-            state_log: SmallVec::new(),
+            state_log: crate::history::History::new(),
             performed_first_move: false,
             initial_resolved: false,
             performed_at_least_once: false,
@@ -737,9 +709,8 @@ impl MonsterAi {
     /// now. A move already performed is logged already, and a forced one
     /// (a stun) never is.
     ///
-    /// [`Self::force_current_state_unlogged`] calls it. Call it directly where
-    /// the engine models the forced state without installing one: an
-    /// `IllusionPower` revive heals in place of C#'s `REVIVE_MOVE` (#1215).
+    /// [`Self::force_current_state_unlogged`] calls it before installing
+    /// an immediate move.
     pub fn log_displaced_current(&mut self) {
         if !self.current_forced
             && !self.performed_at_least_once
@@ -815,7 +786,7 @@ impl MonsterAi {
     /// "intent history" line and by tests that pin a turn-by-turn
     /// sequence.
     #[must_use]
-    pub fn move_history(&self) -> &[StateId] {
+    pub fn move_history(&self) -> &crate::history::History<StateId> {
         &self.state_log
     }
 
@@ -908,7 +879,7 @@ impl MonsterAi {
     /// is appended here. A forced state is in neither log.
     #[must_use]
     pub fn wire_move_log(&self) -> SmallVec<[StateId; 16]> {
-        let mut log = self.state_log.clone();
+        let mut log: SmallVec<[StateId; 16]> = self.state_log.iter().copied().collect();
         if !self.performed_at_least_once
             && !self.current_forced
             && self.cur().should_appear_in_logs()
@@ -916,47 +887,6 @@ impl MonsterAi {
             log.push(self.current);
         }
         log
-    }
-
-    /// Restore the per-instance move-machine state a wire dict carries
-    /// (#1181): the inverse of [`Self::wire_move_log`] plus the flags.
-    /// Call it after the current state was set from the wire's
-    /// `move_state` ([`Self::force_current_state`]). A `None` keeps what the
-    /// force left.
-    pub fn restore_wire_instance_state(&mut self, s: &WireInstanceState<'_>) {
-        // C# sends no `forced`, but it logs every move it ROLLS, so a current
-        // move that is not the log's last entry was installed by a
-        // `SetMoveImmediate` (a stun, an enrage). Only for a non-empty log:
-        // C# logs the initial move at construction, so its log never is.
-        self.current_forced = match s.forced {
-            Some(forced) => forced,
-            None => s.log.last().is_some_and(|last| *last != self.current),
-        };
-        if let Some(performed) = s.performed {
-            self.performed_at_least_once = performed;
-        }
-        let mut log: SmallVec<[StateId; 16]> = s.log.iter().copied().collect();
-        if !self.performed_at_least_once
-            && !self.current_forced
-            && log.last() == Some(&self.current)
-        {
-            log.pop();
-        }
-        self.state_log = log;
-        if let Some(first) = s.performed_first_move {
-            self.performed_first_move = first;
-        }
-        // The producer resolved the opening telegraph already.
-        self.initial_resolved = true;
-        if let Some(counter) = s.counter {
-            self.counter = counter;
-        }
-        // Restored as sent, as `stun_immediate` queues it: a queued move is
-        // consumed exactly like the graph's follow-up (`roll_move*`), so one
-        // that equals the follow-up changes nothing.
-        if let Some(next) = s.forced_next {
-            self.forced_next_state = Some(next);
-        }
     }
 
     /// Roll to the next move using the C#-faithful RNG path.
@@ -1190,10 +1120,65 @@ impl MonsterAi {
         }
     }
 
-    /// Placeholder for a logged move a wire names but this machine has no
-    /// state for ([`Self::restore_wire_instance_state`]): it keeps the log's
-    /// positions for the repeat rules and matches no branch.
+    /// Placeholder for a logged move name not present in this machine.
     pub const UNRESOLVED_LOGGED_MOVE: StateId = "<unresolved>";
+
+    pub fn causal_definitions(&self, model: &str) -> Vec<(usize, String)> {
+        let mut definitions = Vec::new();
+        for (id, state) in self.states.iter() {
+            match state {
+                MonsterState::Move(state) => definitions.push((
+                    state.effect as usize,
+                    format!("monster/{model}/{id}/effect"),
+                )),
+                MonsterState::ConditionalBranch(state) => {
+                    for (index, branch) in state.branches.iter().enumerate() {
+                        let (kind, pointer) = match branch.condition {
+                            ConditionFn::Stateless(function) => ("stateless", function as usize),
+                            ConditionFn::OwnerAware(function) => ("owner", function as usize),
+                            ConditionFn::CounterAware(function) => ("counter", function as usize),
+                        };
+                        definitions.push((
+                            pointer,
+                            format!("monster/{model}/{id}/condition/{index}/{kind}"),
+                        ));
+                    }
+                }
+                MonsterState::RandomBranch(_) => {}
+            }
+        }
+        if let Some(function) = self.after_death {
+            definitions.push((function as usize, format!("monster/{model}/after_death")));
+        }
+        definitions
+    }
+
+    pub fn arm_illusion_revive(&mut self) -> bool {
+        fn revive(state: &mut CombatState, owner: CreatureUid) {
+            if let Some(creature) = state.creatures.iter_mut().find(|c| c.id == owner.0) {
+                creature.current_hp = creature.max_hp;
+            }
+        }
+        if !self.can_transition_away() {
+            return false;
+        }
+        let id = "REVIVE_MOVE";
+        let Some(resume) = self.resume_after_immediate(id, None) else {
+            return false;
+        };
+        std::sync::Arc::make_mut(&mut self.states).insert(
+            id,
+            MonsterState::Move(MoveState {
+                id,
+                effect: revive,
+                intents: smallvec::smallvec![Intent::Heal],
+                follow_up: Some(resume),
+                must_perform_once: true,
+            }),
+        );
+        self.force_current_state_unlogged(id);
+        true
+    }
 
     /// Id of the generic stun state [`Self::ensure_generic_stun_state`] adds.
     pub const GENERIC_STUN_STATE: StateId = "STUNNED";
@@ -1251,19 +1236,28 @@ impl MonsterAi {
     /// ENRAGE), in which case it is the last logged move.
     ///
     /// Returns whether the stun was installed.
-    pub fn stun_immediate(&mut self, stun_state: StateId, next_move: Option<StateId>) -> bool {
-        if !self
-            .states
-            .get(stun_state)
-            .is_some_and(MonsterState::is_move)
-        {
+    pub fn stun_immediate(&mut self, state_id: StateId, next_move: Option<StateId>) -> bool {
+        if !self.states.get(state_id).is_some_and(MonsterState::is_move) {
             return false;
         }
         if !self.can_transition_away() {
             return false;
         }
-        let resume = next_move.or_else(|| {
-            if self.current == stun_state {
+        let resume = self.resume_after_immediate(state_id, next_move);
+        self.force_current_state_unlogged(state_id);
+        if let Some(resume) = resume {
+            self.force_next_state(resume);
+        }
+        true
+    }
+
+    fn resume_after_immediate(
+        &self,
+        state_id: StateId,
+        next_move: Option<StateId>,
+    ) -> Option<StateId> {
+        next_move.or_else(|| {
+            if self.current == state_id {
                 self.forced_next_state
                     .or_else(|| self.current_move_opt().and_then(|m| m.follow_up))
             } else if self.current_forced {
@@ -1280,298 +1274,7 @@ impl MonsterAi {
             } else {
                 Some(self.current)
             }
-        });
-        self.force_current_state_unlogged(stun_state);
-        if let Some(resume) = resume {
-            self.force_next_state(resume);
-        }
-        true
-    }
-
-    /// Peek the next `k` move intents without mutating self.
-    ///
-    /// **Bead `sts2-rs-6pzjm`:** wide-eval look-ahead feature feeder.
-    /// Walks `k` virtual moves through the same state machine
-    /// `roll_move_with_combat` would, using a cloned cursor
-    /// (`current`, `state_log`, `performed_*` flags). Self is read-only;
-    /// `combat` is read-only — no RNG mutation, no `IntentHistory`
-    /// mutation.
-    ///
-    /// **Branch resolution under uncertainty:**
-    /// - `RandomBranch`: pick the highest-weight non-zero branch
-    ///   (after `effective_weight` filtering by the virtual `state_log`);
-    ///   `certainty = max_weight / total_weight`. Ties resolve to the
-    ///   first such branch (matches `roll_move`'s deterministic-given-
-    ///   seed fallback for `roll <= cumulative` at boundary 0).
-    /// - `ConditionalBranch`: resolve against the current `combat`
-    ///   snapshot (assumption: combat state at lookahead-time ≈ now);
-    ///   `certainty = 1.0`. Owner-aware predicates fire if
-    ///   [`Self::set_owner`] was called.
-    /// - `Move`: certainty `1.0`.
-    ///
-    /// The certainty product is folded across the walk into each
-    /// returned [`PeekedIntent::certainty`], so a `k=3` peek through
-    /// two 50/50 branches yields `certainty ≈ 0.25` on the deepest entry.
-    ///
-    /// Returns up to `k * MAX_INTENTS_PER_MOVE` entries (most monsters
-    /// emit a single intent per move; multi-intent moves like
-    /// `MultiAttack`-stacked telegraphs expand here).
-    ///
-    /// Used by the wide-eval feature extractor (bead `sts2-rs-6pzjm`)
-    /// to feed the value-net look-ahead columns. Determinism contract:
-    /// must NOT mutate `IntentHistory` or any RNG; existing tests must
-    /// pass untouched.
-    #[must_use]
-    pub fn peek_intents(&self, k: usize, combat: &CombatState) -> SmallVec<[PeekedIntent; 8]> {
-        let mut out: SmallVec<[PeekedIntent; 8]> = SmallVec::new();
-        if k == 0 {
-            return out;
-        }
-
-        let mut cursor_current = self.current;
-        let mut cursor_log: SmallVec<[StateId; 16]> = self.state_log.clone();
-        let mut cursor_performed_first = self.performed_first_move;
-        let mut cursor_performed_once = self.performed_at_least_once;
-        let mut running_certainty: f32 = 1.0;
-
-        for step_idx in 0..k {
-            let step = (step_idx + 1).min(u8::MAX as usize) as u8;
-            // Emit the intents at the current move state, before advancing.
-            if !cursor_performed_first {
-                // First move: held until performed (same as roll_move).
-                if let MonsterState::Move(m) = &self.states[cursor_current] {
-                    for intent in &m.intents {
-                        out.push(PeekedIntent {
-                            intent: *intent,
-                            certainty: running_certainty,
-                            step,
-                        });
-                    }
-                    // Mark first-move-performed for the virtual walk.
-                    cursor_performed_first = true;
-                    cursor_performed_once = true;
-                    if matches!(&self.states[cursor_current], MonsterState::Move(_)) {
-                        cursor_log.push(cursor_current);
-                    }
-                }
-                continue;
-            }
-
-            // can_transition_away check for the virtual cursor.
-            let can_transition = match &self.states[cursor_current] {
-                MonsterState::Move(m) if m.must_perform_once => cursor_performed_once,
-                _ => true,
-            };
-            if !can_transition {
-                if let MonsterState::Move(m) = &self.states[cursor_current] {
-                    for intent in &m.intents {
-                        out.push(PeekedIntent {
-                            intent: *intent,
-                            certainty: running_certainty,
-                            step,
-                        });
-                    }
-                }
-                continue;
-            }
-
-            // Walk to the next move-state, folding certainty along the way.
-            let (next_id, step_certainty) =
-                self.peek_next_move_state(cursor_current, &cursor_log, combat);
-            running_certainty *= step_certainty;
-            if matches!(&self.states[cursor_current], MonsterState::Move(_)) {
-                cursor_performed_once = false;
-            }
-            cursor_current = next_id;
-
-            if let MonsterState::Move(m) = &self.states[cursor_current] {
-                for intent in &m.intents {
-                    out.push(PeekedIntent {
-                        intent: *intent,
-                        certainty: running_certainty,
-                        step,
-                    });
-                }
-                cursor_performed_once = true;
-                cursor_log.push(cursor_current);
-            }
-        }
-        out
-    }
-
-    /// The `k` moves this machine telegraphs AFTER its current move, as it
-    /// would roll them if the board stayed as it is now. Read-only: no RNG
-    /// draw, `self` and `combat` untouched.
-    ///
-    /// This is [`Self::peek_intents`]'s walk (the same branch rules: the
-    /// highest-weight `RandomBranch` pick under the virtual log, certainty =
-    /// that pick's weight share, folded into a product; `ConditionalBranch`
-    /// predicates against `combat`), started from the state the machine will
-    /// be in at its next roll. `peek_intents` starts from the machine as it
-    /// is, which at a player decision means three differences:
-    ///
-    /// * Before the first move, its step 1 is the current telegraph. Here
-    ///   step 1 is always the move after it; before the first move this is
-    ///   exactly `peek_intents(k + 1)` without its first step.
-    /// * After the first move it walks away from the telegraph with a log
-    ///   that does not yet hold it. The engine logs a move when it is
-    ///   performed (`on_move_performed_state`) and C# when it is rolled
-    ///   (`MonsterMoveStateMachine.FindNextMoveState`); either way the next
-    ///   roll's repeat rules count the telegraph. Here the telegraph is
-    ///   logged first, so a `CannotRepeat` / `UseOnlyOnce` / cooldown move
-    ///   is not predicted twice in a row.
-    /// * It ignores a queued [`Self::force_next_state`] (a stun's resume,
-    ///   `SetMoveImmediate`), and a `must_perform_once` telegraph holds it
-    ///   for every step. Here the coming enemy turn performs the telegraph,
-    ///   and the roll after it takes the queued state first, as
-    ///   [`Self::roll_move`] does.
-    ///
-    /// Every predicted move is assumed performed on its own turn, so a
-    /// `must_perform_once` move never holds the walk. A machine parked on a
-    /// branch state (no telegraph) forecasts nothing.
-    #[must_use]
-    pub fn forecast_after_current(
-        &self,
-        k: usize,
-        combat: &CombatState,
-    ) -> SmallVec<[ForecastStep; 4]> {
-        let mut out: SmallVec<[ForecastStep; 4]> = SmallVec::new();
-        if k == 0 || !self.cur().is_move() {
-            return out;
-        }
-        let mut log: SmallVec<[StateId; 16]> = self.state_log.clone();
-        // A move already performed this turn is already in the log (the
-        // state `on_move_performed` leaves before the roll); don't count it
-        // twice. A forced state (a stun) is never logged.
-        let already_logged =
-            self.performed_at_least_once && self.state_log.last() == Some(&self.current);
-        if !already_logged && !self.current_forced {
-            log.push(self.current);
-        }
-        let mut from = self.current;
-        let mut forced = self
-            .forced_next_state
-            .filter(|id| self.states.contains_key(id));
-        let mut certainty: f32 = 1.0;
-        for step_idx in 0..k {
-            let (next, share) = match forced.take() {
-                Some(id) if self.states[id].is_move() => (id, 1.0),
-                // A queued branch state resolves like any other: the walk
-                // starts AT it rather than at a move's follow-up.
-                Some(id) => self.peek_next_move_state(id, &log, combat),
-                None => self.peek_next_move_state(from, &log, combat),
-            };
-            certainty *= share;
-            let intents = match &self.states[next] {
-                MonsterState::Move(m) => m.intents.clone(),
-                // `peek_next_move_state` only ever lands on a move.
-                _ => SmallVec::new(),
-            };
-            out.push(ForecastStep {
-                step: u8::try_from(step_idx + 1).unwrap_or(u8::MAX),
-                move_id: next,
-                intents,
-                certainty,
-            });
-            log.push(next);
-            from = next;
-        }
-        out
-    }
-
-    /// Walk from `from` through any non-Move states until landing on a
-    /// `Move`, returning `(landing_state_id, certainty)`. Used by
-    /// [`Self::peek_intents`]. The combat snapshot is read-only.
-    fn peek_next_move_state(
-        &self,
-        from: StateId,
-        cursor_log: &[StateId],
-        combat: &CombatState,
-    ) -> (StateId, f32) {
-        let mut certainty: f32 = 1.0;
-        let mut current = match &self.states[from] {
-            MonsterState::Move(m) => m.follow_up.expect("MoveState has no follow_up_id"),
-            _ => from,
-        };
-        let mut safety: u8 = 100;
-        loop {
-            match &self.states[current] {
-                MonsterState::Move(_) => return (current, certainty),
-                MonsterState::RandomBranch(rb) => {
-                    let (next_id, branch_certainty) =
-                        self.peek_random_branch_choice(rb, cursor_log);
-                    certainty *= branch_certainty;
-                    current = next_id;
-                }
-                MonsterState::ConditionalBranch(cb) => {
-                    let mut found: Option<StateId> = None;
-                    for branch in &cb.branches {
-                        if branch
-                            .condition
-                            .resolve(combat, self.owner_uid, self.counter)
-                        {
-                            found = Some(branch.state_id);
-                            break;
-                        }
-                    }
-                    // No-match: fall back to first branch's state to keep
-                    // peek total (matches degraded-no-combat semantics).
-                    current = found.unwrap_or_else(|| {
-                        cb.branches
-                            .first()
-                            .map(|b| b.state_id)
-                            .expect("ConditionalBranch with no branches")
-                    });
-                }
-            }
-            safety = safety
-                .checked_sub(1)
-                .expect("infinite loop in peek_next_move_state");
-        }
-    }
-
-    /// Pick the highest-effective-weight branch under the virtual
-    /// `state_log`. Returns `(state_id, certainty = max_weight / total_weight)`.
-    #[allow(clippy::unused_self)]
-    fn peek_random_branch_choice(
-        &self,
-        rb: &RandomBranchState,
-        cursor_log: &[StateId],
-    ) -> (StateId, f32) {
-        let weights: SmallVec<[f64; 4]> = rb
-            .branches
-            .iter()
-            .map(|b| b.effective_weight(cursor_log))
-            .collect();
-        let total: f64 = weights.iter().sum();
-        if total <= 0.0 {
-            // Mirrors resolve_random_branch's fallback.
-            return (
-                rb.branches
-                    .first()
-                    .map(|b| b.state_id)
-                    .expect("no branches"),
-                0.0,
-            );
-        }
-        let (idx, max_w) =
-            weights
-                .iter()
-                .copied()
-                .enumerate()
-                .fold(
-                    (0usize, 0.0f64),
-                    |(bi, bw), (i, w)| {
-                        if w > bw {
-                            (i, w)
-                        } else {
-                            (bi, bw)
-                        }
-                    },
-                );
-        #[allow(clippy::cast_possible_truncation)]
-        let certainty = (max_w / total) as f32;
-        (rb.branches[idx].state_id, certainty)
+        })
     }
 
     fn can_transition_away(&self) -> bool {
@@ -2459,493 +2162,6 @@ mod tests {
             !pred.resolve(&combat, None, 3),
             "counter-aware without owner must resolve false"
         );
-    }
-
-    // ── peek_intents (sts2-rs-6pzjm) ───────────────────────────────
-
-    #[test]
-    fn peek_intents_zero_k_returns_empty() {
-        let ai = make_linear_chain();
-        let combat = CombatState::default();
-        assert!(ai.peek_intents(0, &combat).is_empty());
-    }
-
-    #[test]
-    fn peek_intents_linear_chain_is_deterministic() {
-        // A → B → B → B …, all certainty 1.0.
-        let ai = make_linear_chain();
-        let combat = CombatState::default();
-        let peeks = ai.peek_intents(3, &combat);
-        assert_eq!(peeks.len(), 3);
-        // First peek emits A's intent (first move held until performed).
-        assert!(matches!(peeks[0].intent, Intent::Buff { .. }));
-        // Subsequent peeks roll through to B (Attack).
-        assert!(matches!(peeks[1].intent, Intent::Attack { damage: 6 }));
-        assert!(matches!(peeks[2].intent, Intent::Attack { damage: 6 }));
-        for p in &peeks {
-            assert!((p.certainty - 1.0).abs() < 1e-6, "linear chain → 1.0");
-        }
-    }
-
-    #[test]
-    fn peek_intents_does_not_mutate_self() {
-        // Walking the cursor must leave self.current / state_log /
-        // performed flags / counter untouched.
-        let ai = make_linear_chain();
-        let combat = CombatState::default();
-        let before_current = ai.current_state_id();
-        let before_log_len = ai.move_history().len();
-        let before_counter = ai.counter();
-        let _ = ai.peek_intents(5, &combat);
-        assert_eq!(ai.current_state_id(), before_current);
-        assert_eq!(ai.move_history().len(), before_log_len);
-        assert_eq!(ai.counter(), before_counter);
-    }
-
-    #[test]
-    fn peek_intents_random_branch_picks_highest_weight() {
-        // 70/30 → picks the 70-weight branch with certainty 0.7.
-        let mut states = BTreeMap::new();
-        states.insert(
-            "root",
-            MonsterState::RandomBranch(RandomBranchState {
-                id: "root",
-                branches: smallvec![
-                    WeightedBranch {
-                        state_id: "big",
-                        repeat_type: MoveRepeatType::CanRepeatForever,
-                        max_times: 1,
-                        weight: 70.0,
-                        cooldown: 0,
-                    },
-                    WeightedBranch {
-                        state_id: "small",
-                        repeat_type: MoveRepeatType::CanRepeatForever,
-                        max_times: 1,
-                        weight: 30.0,
-                        cooldown: 0,
-                    },
-                ],
-            }),
-        );
-        states.insert(
-            "big",
-            MonsterState::Move(MoveState {
-                id: "big",
-                effect: noop_effect,
-                intents: smallvec![Intent::Attack { damage: 20 }],
-                follow_up: Some("root"),
-                must_perform_once: false,
-            }),
-        );
-        states.insert(
-            "small",
-            MonsterState::Move(MoveState {
-                id: "small",
-                effect: noop_effect,
-                intents: smallvec![Intent::Attack { damage: 5 }],
-                follow_up: Some("root"),
-                must_perform_once: false,
-            }),
-        );
-        let mut ai = MonsterAi::new(states, "root");
-        // After the first move performs, subsequent peeks pass through
-        // the 70/30 branch each step. Certainty compounds: 0.7, 0.49.
-        ai.on_move_performed();
-        let combat = CombatState::default();
-        let peeks = ai.peek_intents(2, &combat);
-        assert_eq!(peeks.len(), 2);
-        for p in &peeks {
-            assert!(matches!(p.intent, Intent::Attack { damage: 20 }));
-        }
-        assert!(
-            (peeks[0].certainty - 0.7).abs() < 1e-5,
-            "step1 expected ~0.7, got {}",
-            peeks[0].certainty
-        );
-        assert!(
-            (peeks[1].certainty - 0.49).abs() < 1e-5,
-            "step2 expected ~0.49 (0.7*0.7), got {}",
-            peeks[1].certainty
-        );
-    }
-
-    #[test]
-    fn peek_intents_certainty_compounds_across_steps() {
-        // Two-step walk through 50/50 → first peek 0.5, second peek 0.25.
-        let mut states = BTreeMap::new();
-        states.insert(
-            "root",
-            MonsterState::RandomBranch(RandomBranchState {
-                id: "root",
-                branches: smallvec![
-                    WeightedBranch {
-                        state_id: "x",
-                        repeat_type: MoveRepeatType::CanRepeatForever,
-                        max_times: 1,
-                        weight: 50.0,
-                        cooldown: 0,
-                    },
-                    WeightedBranch {
-                        state_id: "y",
-                        repeat_type: MoveRepeatType::CanRepeatForever,
-                        max_times: 1,
-                        weight: 50.0,
-                        cooldown: 0,
-                    },
-                ],
-            }),
-        );
-        states.insert(
-            "x",
-            MonsterState::Move(MoveState {
-                id: "x",
-                effect: noop_effect,
-                intents: smallvec![Intent::Attack { damage: 1 }],
-                follow_up: Some("root"),
-                must_perform_once: false,
-            }),
-        );
-        states.insert(
-            "y",
-            MonsterState::Move(MoveState {
-                id: "y",
-                effect: noop_effect,
-                intents: smallvec![Intent::Attack { damage: 2 }],
-                follow_up: Some("root"),
-                must_perform_once: false,
-            }),
-        );
-        let mut ai = MonsterAi::new(states, "root");
-        ai.on_move_performed();
-        let combat = CombatState::default();
-        let peeks = ai.peek_intents(2, &combat);
-        assert_eq!(peeks.len(), 2);
-        assert!((peeks[0].certainty - 0.5).abs() < 1e-5);
-        assert!((peeks[1].certainty - 0.25).abs() < 1e-5);
-    }
-
-    #[test]
-    fn peek_intents_respects_use_only_once_via_cursor_log() {
-        // A `UseOnlyOnce` "special" branch with weight 90 must NOT be
-        // picked on the second peek if it was virtually-walked on the
-        // first peek — peek's cursor_log shadows state_log to keep the
-        // weighting honest.
-        let mut states = BTreeMap::new();
-        states.insert(
-            "root",
-            MonsterState::RandomBranch(RandomBranchState {
-                id: "root",
-                branches: smallvec![
-                    WeightedBranch {
-                        state_id: "special",
-                        repeat_type: MoveRepeatType::UseOnlyOnce,
-                        max_times: 1,
-                        weight: 90.0,
-                        cooldown: 0,
-                    },
-                    WeightedBranch {
-                        state_id: "normal",
-                        repeat_type: MoveRepeatType::CanRepeatForever,
-                        max_times: 1,
-                        weight: 10.0,
-                        cooldown: 0,
-                    },
-                ],
-            }),
-        );
-        states.insert(
-            "special",
-            MonsterState::Move(MoveState {
-                id: "special",
-                effect: noop_effect,
-                intents: smallvec![Intent::Buff {
-                    kind: PowerKind::Strength,
-                    amount: 0
-                }],
-                follow_up: Some("root"),
-                must_perform_once: false,
-            }),
-        );
-        states.insert(
-            "normal",
-            MonsterState::Move(MoveState {
-                id: "normal",
-                effect: noop_effect,
-                intents: smallvec![Intent::Attack { damage: 6 }],
-                follow_up: Some("root"),
-                must_perform_once: false,
-            }),
-        );
-        let ai = MonsterAi::new(states, "root");
-        // Peek without on_move_performed: first-move-held semantics
-        // emit the landed special intent, then subsequent peeks see
-        // it in cursor_log and the UseOnlyOnce zeros it out.
-        let combat = CombatState::default();
-        let peeks = ai.peek_intents(3, &combat);
-        assert_eq!(peeks.len(), 3);
-        assert!(matches!(peeks[0].intent, Intent::Buff { .. }));
-        assert!(matches!(peeks[1].intent, Intent::Attack { damage: 6 }));
-        assert!(matches!(peeks[2].intent, Intent::Attack { damage: 6 }));
-    }
-
-    #[test]
-    fn peek_intents_resolves_conditional_branches_against_combat() {
-        let mut states = BTreeMap::new();
-        states.insert(
-            "check",
-            MonsterState::ConditionalBranch(ConditionalBranchState {
-                id: "check",
-                branches: smallvec![ConditionalBranch {
-                    condition: ConditionFn::Stateless(|_| true),
-                    state_id: "atk",
-                }],
-            }),
-        );
-        states.insert(
-            "atk",
-            MonsterState::Move(MoveState {
-                id: "atk",
-                effect: noop_effect,
-                intents: smallvec![Intent::Attack { damage: 10 }],
-                follow_up: Some("check"),
-                must_perform_once: false,
-            }),
-        );
-        let mut ai = MonsterAi::new_with_combat(states, "check", &CombatState::default());
-        ai.on_move_performed();
-        let combat = CombatState::default();
-        let peeks = ai.peek_intents(2, &combat);
-        assert_eq!(peeks.len(), 2);
-        for p in &peeks {
-            assert!(matches!(p.intent, Intent::Attack { damage: 10 }));
-            assert!((p.certainty - 1.0).abs() < 1e-6);
-        }
-    }
-
-    // ── forecast_after_current (GH #1097, WP-ENG-1) ─────────────────
-
-    fn plain_move(id: StateId, damage: i32, follow_up: StateId) -> MonsterState {
-        MonsterState::Move(MoveState {
-            id,
-            effect: noop_effect,
-            intents: smallvec![Intent::Attack { damage }],
-            follow_up: Some(follow_up),
-            must_perform_once: false,
-        })
-    }
-
-    fn ids(f: &[ForecastStep]) -> Vec<StateId> {
-        f.iter().map(|s| s.move_id).collect()
-    }
-
-    #[test]
-    fn forecast_zero_k_and_numbering() {
-        let ai = make_linear_chain();
-        let combat = CombatState::default();
-        assert!(ai.forecast_after_current(0, &combat).is_empty());
-        let f = ai.forecast_after_current(3, &combat);
-        assert_eq!(
-            f.iter().map(|s| s.step).collect::<Vec<_>>(),
-            vec![1, 2, 3],
-            "one entry per step, numbered from 1"
-        );
-    }
-
-    /// Before the first move `peek_intents`' step 1 is the telegraph itself;
-    /// the forecast starts after it, so it is `peek_intents(k + 1)` with the
-    /// first step dropped (the plan's `performed_first_move` alignment).
-    #[test]
-    fn forecast_skips_the_telegraph_before_the_first_move() {
-        let ai = make_linear_chain(); // A (telegraphed, unperformed) → B → B …
-        let combat = CombatState::default();
-        let f = ai.forecast_after_current(3, &combat);
-        assert_eq!(ids(&f), vec!["B", "B", "B"]);
-        let peek = ai.peek_intents(4, &combat);
-        assert!(
-            matches!(peek[0].intent, Intent::Buff { .. }),
-            "peek step 1 = A"
-        );
-        for (s, p) in f.iter().zip(&peek[1..]) {
-            assert_eq!(s.step + 1, p.step);
-            assert_eq!(s.intents.as_slice(), &[p.intent]);
-            assert!((s.certainty - p.certainty).abs() < 1e-6);
-        }
-    }
-
-    /// Two `CannotRepeat` moves under one branch alternate. With `B`
-    /// telegraphed after `A` ran, the next roll sees `B` logged, so it must
-    /// pick `A`. `peek_intents` walks away from `B` with a log that still ends
-    /// in `A` and predicts `B` again.
-    #[test]
-    fn forecast_counts_the_telegraph_in_the_repeat_rules() {
-        let branch = |id: StateId| WeightedBranch {
-            state_id: id,
-            repeat_type: MoveRepeatType::CannotRepeat,
-            max_times: 1,
-            weight: 1.0,
-            cooldown: 0,
-        };
-        let mut states = BTreeMap::new();
-        states.insert("A", plain_move("A", 1, "ROOT"));
-        states.insert("B", plain_move("B", 2, "ROOT"));
-        states.insert(
-            "ROOT",
-            MonsterState::RandomBranch(RandomBranchState {
-                id: "ROOT",
-                branches: smallvec![branch("A"), branch("B")],
-            }),
-        );
-        let mut ai = MonsterAi::new(states, "A");
-        ai.on_move_performed();
-        assert_eq!(ai.roll_move_seeded(7).id, "B", "A cannot repeat");
-        let combat = CombatState::default();
-
-        let f = ai.forecast_after_current(2, &combat);
-        assert_eq!(ids(&f), vec!["A", "B"]);
-        assert!(f.iter().all(|s| (s.certainty - 1.0).abs() < 1e-6));
-        let peek = ai.peek_intents(1, &combat);
-        assert_eq!(
-            peek[0].intent,
-            Intent::Attack { damage: 2 },
-            "peek_intents reads the log without the telegraph (why the forecast \
-             has its own start state)"
-        );
-
-        // The live machine agrees with the forecast.
-        ai.on_move_performed();
-        assert_eq!(ai.roll_move_seeded(7).id, "A");
-    }
-
-    /// `peek_intents` holds an unperformed `must_perform_once` telegraph for
-    /// every step (`peek_repeats_a_held_must_perform_once_move`). The coming
-    /// enemy turn performs it, so the forecast walks on.
-    #[test]
-    fn forecast_walks_past_a_must_perform_once_telegraph() {
-        let mut states = BTreeMap::new();
-        states.insert("X", plain_move("X", 1, "Y"));
-        states.insert(
-            "Y",
-            MonsterState::Move(MoveState {
-                id: "Y",
-                effect: noop_effect,
-                intents: smallvec![Intent::Attack { damage: 2 }],
-                follow_up: Some("X"),
-                must_perform_once: true,
-            }),
-        );
-        let mut ai = MonsterAi::new(states, "X");
-        ai.on_move_performed();
-        assert_eq!(ai.roll_move_seeded(0).id, "Y");
-        let combat = CombatState::default();
-        assert_eq!(
-            ids(&ai.forecast_after_current(3, &combat)),
-            vec!["X", "Y", "X"]
-        );
-    }
-
-    /// A stun queues its resume with `force_next_state`; the roll after the
-    /// stun takes it before the graph (`roll_move`), and so does the forecast.
-    #[test]
-    fn forecast_takes_the_queued_resume_first() {
-        let mut states = BTreeMap::new();
-        states.insert("A", plain_move("A", 1, "B"));
-        states.insert("B", plain_move("B", 2, "C"));
-        states.insert("C", plain_move("C", 3, "A"));
-        states.insert(
-            "S",
-            MonsterState::Move(MoveState {
-                id: "S",
-                effect: noop_effect,
-                intents: smallvec![Intent::Stun],
-                follow_up: Some("A"),
-                must_perform_once: true,
-            }),
-        );
-        let mut ai = MonsterAi::new(states, "A");
-        ai.on_move_performed();
-        assert_eq!(ai.roll_move_seeded(0).id, "B");
-        assert!(ai.stun_immediate("S", None), "B is stunned before it runs");
-        assert_eq!(ai.forced_next_state(), Some("B"));
-        let combat = CombatState::default();
-        assert_eq!(
-            ids(&ai.forecast_after_current(2, &combat)),
-            vec!["B", "C"],
-            "not S's follow-up A"
-        );
-        ai.on_move_performed();
-        assert_eq!(ai.roll_move_seeded(0).id, "B");
-    }
-
-    /// A move already performed and logged (the state `on_move_performed`
-    /// leaves before the roll) is not logged a second time: the forecast is
-    /// the next roll, as `peek_intents` has it in that state.
-    #[test]
-    fn forecast_after_the_move_ran_matches_peek_intents() {
-        let mut states = BTreeMap::new();
-        states.insert(
-            "root",
-            MonsterState::RandomBranch(RandomBranchState {
-                id: "root",
-                branches: smallvec![
-                    WeightedBranch {
-                        state_id: "big",
-                        repeat_type: MoveRepeatType::CanRepeatXTimes,
-                        max_times: 2,
-                        weight: 70.0,
-                        cooldown: 0,
-                    },
-                    WeightedBranch {
-                        state_id: "small",
-                        repeat_type: MoveRepeatType::CanRepeatForever,
-                        max_times: 1,
-                        weight: 30.0,
-                        cooldown: 0,
-                    },
-                ],
-            }),
-        );
-        states.insert("big", plain_move("big", 20, "root"));
-        states.insert("small", plain_move("small", 5, "root"));
-        let mut ai = MonsterAi::new(states, "big");
-        ai.on_move_performed(); // big ran once; a second big is still allowed
-        let combat = CombatState::default();
-        let f = ai.forecast_after_current(3, &combat);
-        let peek = ai.peek_intents(3, &combat);
-        assert_eq!(ids(&f), vec!["big", "small", "big"]);
-        for (s, p) in f.iter().zip(&peek) {
-            assert_eq!(s.intents.as_slice(), &[p.intent]);
-            assert!((s.certainty - p.certainty).abs() < 1e-6);
-        }
-    }
-
-    #[test]
-    fn forecast_is_pure_and_deterministic() {
-        let mut ai = make_stunnable_chain();
-        ai.on_move_performed();
-        let _ = ai.roll_move_seeded(0);
-        assert!(ai.stun_immediate("S", None));
-        let combat = CombatState::default();
-        let before = (
-            ai.current_state_id(),
-            ai.move_history().to_vec(),
-            ai.forced_next_state(),
-            ai.performed_first_move(),
-            ai.current_move_performed(),
-            ai.counter(),
-        );
-        let first = ai.forecast_after_current(5, &combat);
-        let second = ai.forecast_after_current(5, &combat);
-        assert_eq!(first, second);
-        let after = (
-            ai.current_state_id(),
-            ai.move_history().to_vec(),
-            ai.forced_next_state(),
-            ai.performed_first_move(),
-            ai.current_move_performed(),
-            ai.counter(),
-        );
-        assert_eq!(before, after);
     }
 
     /// Bead `sts2-rs-70zuj` (dvqa1.3): `force_next_state(id)` queues

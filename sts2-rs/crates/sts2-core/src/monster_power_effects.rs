@@ -60,6 +60,7 @@ fn registry_after_applied_power() -> &'static RwLock<BTreeMap<PowerKind, AfterAp
 
 /// Register a handler on the `after_applied_power` channel for `kind`.
 pub fn register_after_applied_for_power(kind: PowerKind, handler: AfterAppliedPowerFn) {
+    let _catalog_write = crate::causal::catalog_write();
     registry_after_applied_power()
         .write()
         .expect("monster-power hook registry poisoned")
@@ -137,6 +138,7 @@ pub fn register_after_card_entered_combat_for_power(
     kind: PowerKind,
     handler: AfterCardEnteredCombatPowerFn,
 ) {
+    let _catalog_write = crate::causal::catalog_write();
     registry_after_card_entered_combat_power()
         .write()
         .expect("monster-power hook registry poisoned")
@@ -269,6 +271,7 @@ fn registry_after_removed_power() -> &'static RwLock<BTreeMap<PowerKind, AfterRe
 
 /// Register a handler on the `after_removed_power` channel.
 pub fn register_after_removed_for_power(kind: PowerKind, handler: AfterRemovedPowerFn) {
+    let _catalog_write = crate::causal::catalog_write();
     registry_after_removed_power()
         .write()
         .expect("monster-power hook registry poisoned")
@@ -361,6 +364,7 @@ pub fn register_after_damage_received_for_power(
     kind: PowerKind,
     handler: AfterDamageReceivedPowerFn,
 ) {
+    let _catalog_write = crate::causal::catalog_write();
     debug_assert!(
         crate::hooks::PowerHook::AfterDamageReceivedEnemyTarget
             .triggers()
@@ -475,12 +479,9 @@ pub(crate) fn all_player_card_uids(state: &CombatState) -> smallvec::SmallVec<[C
 
 fn dampen_after_applied(
     state: &mut CombatState,
-    owner: CreatureUid,
+    _owner: CreatureUid,
     _applier: Option<CreatureUid>,
 ) -> EffectResult {
-    // C# `DampenPower.cs:37` (`AfterApplied`) flashes unconditionally
-    // whenever the power is applied — no guard beyond being applied at all.
-    crate::event_log::flash_power(state, owner, PowerKind::Dampen);
     // Iterate all player cards across all piles and downgrade any that are
     // currently upgraded. Mark them with DampenDowngradedMarker so we can
     // re-upgrade them when the power is removed.
@@ -528,8 +529,11 @@ fn dampen_after_removed(state: &mut CombatState, _old_owner: CreatureUid) -> Eff
 
 /// Idempotent installer for the DampenPower hook bodies.
 pub fn install_dampen_power_handlers() {
-    register_after_applied_for_power(PowerKind::Dampen, dampen_after_applied);
-    register_after_removed_for_power(PowerKind::Dampen, dampen_after_removed);
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        register_after_applied_for_power(PowerKind::Dampen, dampen_after_applied);
+        register_after_removed_for_power(PowerKind::Dampen, dampen_after_removed);
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -638,14 +642,12 @@ fn vital_spark_after_card_entered_combat(
     EffectResult::Resolved
 }
 
-/// C# `VitalSparkPower.AfterRemoved`: clear every ally card's Tainted affliction.
+/// C# `VitalSparkPower.AfterRemoved`: clear every card's Tainted affliction.
 fn vital_spark_after_removed(state: &mut CombatState, _old_owner: CreatureUid) -> EffectResult {
-    // Co-op: every player's cards.
-    let mut result = EffectResult::NotImplemented;
-    crate::coop::each_player(state, |state| {
-        result = vital_spark_after_removed_seated(state);
-    });
-    result
+    if state.is_over {
+        return EffectResult::NotImplemented;
+    }
+    vital_spark_after_removed_seated(state)
 }
 
 /// [`vital_spark_after_removed`] for the seated player's cards.
@@ -803,7 +805,6 @@ pub fn smoggy_after_card_played(
     }
     // C# `SmoggyPower.cs:28` flashes inside this same guard, before the
     // afflict loop.
-    crate::event_log::flash_player_power(state, PowerKind::Smoggy);
     let uids = all_player_card_uids(state);
     for uid in uids {
         smog_afflict_if_unafflicted_skill(state, uid);
@@ -1218,7 +1219,7 @@ pub fn vital_spark_sync_tainted_amounts(state: &mut CombatState, owner: Creature
     if amount <= 0 {
         return;
     }
-    crate::coop::each_player(state, |state| {
+    if !state.is_over {
         for uid in all_player_card_uids(state) {
             let idx = (uid.0.get() as usize).saturating_sub(1);
             if let Some(card) = state.cards.get_mut(idx) {
@@ -1229,7 +1230,7 @@ pub fn vital_spark_sync_tainted_amounts(state: &mut CombatState, owner: Creature
                 }
             }
         }
-    });
+    }
 }
 
 // ---------------------------------------------------------------------------

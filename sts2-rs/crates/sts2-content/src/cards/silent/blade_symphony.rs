@@ -15,11 +15,9 @@ pub(crate) fn play_blade_symphony(
 ) -> EffectResult {
     // v0.111.0: 2 Shivs into the hand of every living player on the side
     // (decomp BladeSymphony.cs:29-41).
-    sts2_core::coop::every_player(state, |state| {
-        for _ in 0..2 {
-            let _ = spawn_shiv(state, PileKind::Hand);
-        }
-    });
+    for _ in 0..2 {
+        let _ = spawn_shiv(state, PileKind::Hand);
+    }
     EffectResult::Resolved
 }
 

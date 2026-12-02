@@ -205,18 +205,15 @@ pub fn legends_were_true_allowed(state: &RunState) -> bool {
 // family — e.g. Ironclad RP7: Rust offered act-2-gated ThisOrThat at the
 // act-1 cursor slot C# skipped through to WoodCarvings).
 
-/// `WoodCarvings`: any Basic-rarity deck card (C# `c.Rarity == Basic &&
-/// c.IsRemovable`; `IsRemovable` ≈ true for POD deck cards). Rarity via
-/// the registered rank fn (C# discriminant `Basic == 1`); unregistered
-/// (raw-core tests) ⇒ allowed.
+/// `WoodCarvings` requires at least one removable Basic deck card.
 #[must_use]
 pub fn deck_has_basic_card(state: &RunState) -> bool {
     match sts2_core::lookup_card_rarity_rank() {
-        Some(f) => state
-            .master_deck
-            .iter()
-            .any(|c| f(c.card_id, state.game_version) == 1),
-        None => true,
+        Some(f) => state.master_deck.iter().any(|c| {
+            f(c.card_id, state.game_version) == 1
+                && crate::cards::spec_index::card_is_removable_instance(c)
+        }),
+        None => false,
     }
 }
 
@@ -366,18 +363,28 @@ pub fn endless_conveyor_allowed(state: &RunState) -> bool {
 }
 
 /// `LuminousChoir`: C# `Gold >= GoldVar(149) && RelicGrabBag.
-/// HasAvailableRelics` (the shared bag is never exhausted in practice —
-/// approximated true).
+/// HasAvailableRelics` on the player's bag.
 #[must_use]
 pub fn luminous_choir_allowed(state: &RunState) -> bool {
     state.gold >= 149
+        && state
+            .relic_grab_bag_by_rarity
+            .values()
+            .flatten()
+            .chain(state.relic_grab_bag_fallback.iter())
+            .any(|&id| state.is_relic_allowed(id))
 }
 
-/// `MorphicGrove`: C# `Gold >= 100 && deck.Count(IsTransformable) >= 2`
-/// (every POD deck card counts as transformable).
+/// `MorphicGrove`: C# `Gold >= 100 && deck.Count(IsTransformable) >= 2`.
 #[must_use]
 pub fn morphic_grove_allowed(state: &RunState) -> bool {
-    state.gold >= 100 && state.master_deck.len() >= 2
+    state.gold >= 100
+        && state
+            .master_deck
+            .iter()
+            .filter(|c| crate::cards::spec_index::card_is_transformable_in_deck(c))
+            .nth(1)
+            .is_some()
 }
 
 /// `FakeMerchant`: C# act 2+ (`CurrentActIndex < 1 → false`), single
@@ -785,10 +792,10 @@ mod tests {
     }
 
     #[test]
-    fn deck_has_basic_card_unregistered_is_allowed() {
+    fn deck_has_basic_card_unregistered_does_not_admit_empty_deck() {
         // No `install_default_registry()` in this process → `None` branch.
         let rs = RunState::new();
-        assert!(deck_has_basic_card(&rs)); // empty deck still allowed via None arm
+        assert!(!deck_has_basic_card(&rs));
     }
 
     #[test]
@@ -1097,7 +1104,9 @@ mod tests {
         rs.gold = 148;
         assert!(!luminous_choir_allowed(&rs));
         rs.gold = 149;
-        assert!(luminous_choir_allowed(&rs)); // boundary (kills `>=`→`<`)
+        assert!(!luminous_choir_allowed(&rs));
+        rs.relic_grab_bag_fallback.push(sts2_core::RelicId::Anchor);
+        assert!(luminous_choir_allowed(&rs));
     }
 
     #[test]
@@ -1117,6 +1126,11 @@ mod tests {
             ),
         ];
         assert!(morphic_grove_allowed(&rs)); // 100 gold + 2 cards (boundaries)
+        rs.master_deck[0]
+            .enchantments
+            .push((sts2_core::cards::EnchantmentId::TezcatarasEmber, 1));
+        assert!(!morphic_grove_allowed(&rs));
+        rs.master_deck[0].enchantments = Default::default();
         rs.gold = 99;
         assert!(!morphic_grove_allowed(&rs)); // gold short (kills first `>=`→`<`, `&&`→`||`)
         rs.gold = 100;

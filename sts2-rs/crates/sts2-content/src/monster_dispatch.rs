@@ -94,13 +94,13 @@ pub enum MonsterSpawnArgs {
     None,
     /// Nibbit's `is_alone` + `is_front` group-position fix-up. The
     /// Phase-5 monster DSL routes one of three move chains
-    /// (BUTT / SLICE / HISS) depending on these two booleans.
+    /// (BUTT_MOVE / SLICE_MOVE / HISS_MOVE) depending on these two booleans.
     Nibbit { is_alone: bool, is_front: bool },
     /// Inklet's starting move depends on the slot in the encounter
-    /// (First → SPLATTER, Second → SUBMERGE, Other → RAND).
+    /// (First/Other → JAB_MOVE, Second → WHIRLWIND_MOVE).
     Inklet { slot: InkletSlot },
     /// `KinFollower`'s starting move depends on the slot
-    /// (First/Second start on BASH; Third starts on BITE).
+    /// (First/Second → QUICK_SLASH_MOVE, Third → POWER_DANCE_MOVE).
     KinFollower { slot: KinFollowerSlot },
     // ── Acts 2/3 (sts2-rs-6ynt.10) ──
     /// Exoskeleton's starting move depends on its slot in the
@@ -132,6 +132,9 @@ pub enum MonsterSpawnArgs {
     /// 1/3 start on BITE, slots 2/4 on WRIGGLE (Python
     /// `shared.py:200`). Bead `sts2-rs-v9zv`.
     DenseVegetationWriggler {
+        slot: crate::monsters::shared::DenseVegetationWrigglerSlot,
+    },
+    EventWriggler {
         slot: crate::monsters::shared::DenseVegetationWrigglerSlot,
     },
     /// `PunchConstruct`'s `starts_with_fast_punch` flag selects the opener
@@ -294,6 +297,7 @@ pub fn build_ai_for_version(
         // `build_spawned_ai`, GH #847) and a RECONSTRUCTION go through this
         // arm, which is why it needs the payload.
         MonsterKind::Wriggler => match args {
+            MonsterSpawnArgs::EventWriggler { slot } => create_dense_vegetation_wriggler_ai(slot),
             MonsterSpawnArgs::DenseVegetationWriggler { slot } => {
                 crate::monsters::shared::create_infested_wriggler_ai(slot)
             }
@@ -851,9 +855,9 @@ mod tests {
         // C# `_middleInklet ? WHIRLWIND : JAB`: only the middle Inklet
         // (index 1 → InkletSlot::Second) opens with WHIRLWIND; all other
         // slots open with the forced JAB (no turn-0 monster_ai roll).
-        assert_eq!(first.current_move().id, "JAB");
-        assert_eq!(second.current_move().id, "WHIRLWIND");
-        assert_eq!(other.current_move().id, "JAB");
+        assert_eq!(first.current_move().id, "JAB_MOVE");
+        assert_eq!(second.current_move().id, "WHIRLWIND_MOVE");
+        assert_eq!(other.current_move().id, "JAB_MOVE");
     }
 
     /// `KinFollower::Third` starts on BITE; First/Second start on BASH.
@@ -874,8 +878,8 @@ mod tests {
             },
             SpawnPosition::default(),
         );
-        assert_eq!(first.current_move().id, "QUICK_SLASH");
-        assert_eq!(third.current_move().id, "POWER_DANCE");
+        assert_eq!(first.current_move().id, "QUICK_SLASH_MOVE");
+        assert_eq!(third.current_move().id, "POWER_DANCE_MOVE");
     }
 
     /// Nibbit's `is_alone` + `is_front` route through three distinct
@@ -893,7 +897,7 @@ mod tests {
             },
             SpawnPosition::default(),
         );
-        assert_eq!(alone.current_move().id, "BUTT");
+        assert_eq!(alone.current_move().id, "BUTT_MOVE");
 
         let front = build_ai(
             MonsterKind::Nibbit,
@@ -903,7 +907,7 @@ mod tests {
             },
             SpawnPosition::default(),
         );
-        assert_eq!(front.current_move().id, "SLICE");
+        assert_eq!(front.current_move().id, "SLICE_MOVE");
 
         let back = build_ai(
             MonsterKind::Nibbit,
@@ -913,7 +917,7 @@ mod tests {
             },
             SpawnPosition::default(),
         );
-        assert_eq!(back.current_move().id, "HISS");
+        assert_eq!(back.current_move().id, "HISS_MOVE");
 
         // Position-based fallback when args are `None`.
         let fallback_alone = build_ai(
@@ -926,7 +930,7 @@ mod tests {
                 index: 0,
             },
         );
-        assert_eq!(fallback_alone.current_move().id, "BUTT");
+        assert_eq!(fallback_alone.current_move().id, "BUTT_MOVE");
 
         let fallback_front = build_ai(
             MonsterKind::Nibbit,
@@ -938,7 +942,7 @@ mod tests {
                 index: 0,
             },
         );
-        assert_eq!(fallback_front.current_move().id, "SLICE");
+        assert_eq!(fallback_front.current_move().id, "SLICE_MOVE");
     }
 
     /// Bead `sts2-rs-v9zv`: Decimillipede Front/Middle/Back are visual
@@ -1173,14 +1177,23 @@ mod tests {
     fn position_index_selects_distinct_slot_starter() {
         // Inklet: index 1 → Second → WHIRLWIND (index 0/other → JAB). Only
         // the Second arm is observable; index 0 vs Other both yield JAB.
-        assert_eq!(move_from_index(MonsterKind::Inklet, 1), "WHIRLWIND");
+        assert_eq!(move_from_index(MonsterKind::Inklet, 1), "WHIRLWIND_MOVE");
 
         // KinFollower: index 0/1 → First/Second → QUICK_SLASH; the `_` arm
         // (Third) opens on POWER_DANCE, so dropping either explicit index
         // arm flips the move.
-        assert_eq!(move_from_index(MonsterKind::KinFollower, 0), "QUICK_SLASH");
-        assert_eq!(move_from_index(MonsterKind::KinFollower, 1), "QUICK_SLASH");
-        assert_eq!(move_from_index(MonsterKind::KinFollower, 2), "POWER_DANCE");
+        assert_eq!(
+            move_from_index(MonsterKind::KinFollower, 0),
+            "QUICK_SLASH_MOVE"
+        );
+        assert_eq!(
+            move_from_index(MonsterKind::KinFollower, 1),
+            "QUICK_SLASH_MOVE"
+        );
+        assert_eq!(
+            move_from_index(MonsterKind::KinFollower, 2),
+            "POWER_DANCE_MOVE"
+        );
 
         // Exoskeleton: index 0 → SKITTER, index 2 → ENRAGE. The `_` arm
         // (Fourth → "RAND") resolves — via the constructor's fixed throwaway

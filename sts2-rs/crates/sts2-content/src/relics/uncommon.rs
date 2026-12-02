@@ -909,15 +909,6 @@ relic_factory!(pub vambrace, Vambrace, "VAMBRACE", Uncommon, RelicEffect::Noop);
 /// Python pin
 /// `sts2-rl-agent@01c094d:sts2_env/relics/uncommon.py::EternalFeather`:
 ///
-/// ```python
-/// def after_room_entered(self, owner, room_type):
-///     if hasattr(room_type, "is_rest_site") and room_type.is_rest_site:
-///         deck_size = len(getattr(owner, "deck", []))
-///         heal = self.HEAL_PER * (deck_size // self.CARDS_PER)
-///         if heal > 0 and owner.current_hp > 0:
-///             owner.heal(heal)
-/// ```
-///
 /// Ownership-gated; matches the alive-gate from
 /// [`listener_pantograph`] / [`listener_meal_ticket`].
 fn listener_eternal_feather(rs: &mut RunState, room_type: RoomType) -> EffectResult {
@@ -1080,19 +1071,6 @@ fn listener_pen_nib_after_card_played(state: &mut CombatState, ctx: &CardEventCt
 /// [`REGALITE_BLOCK`] (= 2) when a colorless card lands in the
 /// player's hand mid-combat. Python pin
 /// `sts2-rl-agent@01c094d:sts2_env/relics/uncommon.py:638-657`:
-///
-/// ```python
-/// def after_card_entered_combat(self, owner, card, combat):
-///     if getattr(card, "owner", None) is not owner:
-///         return
-///     is_colorless = bool(
-///         getattr(card, "is_colorless", False)
-///         or getattr(visual_card_pool, "is_colorless", False)
-///         or getattr(card, "card_id", None) in _colorless_card_ids()
-///     )
-///     if is_colorless:
-///         owner.gain_block(self.BLOCK, unpowered=True)
-/// ```
 ///
 /// Rust port adapts the colorless gate to the static
 /// [`crate::cards::colorless::is_colorless_card_id`] match (the only
@@ -1295,12 +1273,6 @@ fn listener_stone_cracker(state: &mut CombatState) -> EffectResult {
 /// start, if the front-most filled orb IS Plasma, re-fire its passive
 /// (Plasma's `+1 energy`). Mirrors Python pin
 /// `sts2-rl-agent@01c094d:sts2_env/relics/uncommon.py::GoldPlatedCables`:
-///
-/// ```python
-/// def after_side_turn_start(self, owner, side, combat):
-///     if side == owner.side:
-///         self._trigger_first_passive_if(owner, combat, plasma=True)
-/// ```
 ///
 /// `_trigger_first_passive_if(plasma=True)` walks the owner's orb
 /// queue, returns if empty, and calls `orb_queue.trigger_first_passive`

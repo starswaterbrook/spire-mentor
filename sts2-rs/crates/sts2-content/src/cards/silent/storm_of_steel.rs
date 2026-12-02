@@ -29,12 +29,18 @@ pub(crate) fn play_storm_of_steel(
     };
     let count = u32::try_from(count).unwrap_or(0).min(0xFF);
     let packed = (storm.0.get() << 8) | count;
-    let then = sts2_core::LoopThen::Call(storm_of_steel_shivs, packed);
+    let then = sts2_core::LoopThen::Call(
+        sts2_core::continuation::LoopCallback::new(
+            "continuation/storm_of_steel",
+            storm_of_steel_shivs,
+        ),
+        packed,
+    );
     let _ = sts2_core::card_effects::discard_hand_cards_then(state, &hand_uids, Some(then));
     EffectResult::Resolved
 }
 
-fn storm_of_steel_shivs(state: &mut CombatState, packed: u32) {
+pub(crate) fn storm_of_steel_shivs(state: &mut CombatState, packed: u32) {
     let storm = (packed >> 8) as usize;
     let upgrade_shivs = storm
         .checked_sub(1)

@@ -12,9 +12,7 @@ pub(crate) fn play_plot(state: &mut CombatState, _t: Option<CreatureUid>) -> Eff
     // v0.111.0: DrawCardsNextTurn 2 (upg 3) on every living player on the
     // side (decomp Plot.cs:22-29).
     let n = if current_card_upgraded(state) { 3 } else { 2 };
-    sts2_core::coop::every_player(state, |state| {
-        apply_power_to_player(state, PowerKind::DrawCardsNextTurn, n);
-    });
+    apply_power_to_player(state, PowerKind::DrawCardsNextTurn, n);
     EffectResult::Resolved
 }
 

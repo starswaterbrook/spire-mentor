@@ -7,12 +7,8 @@ use super::prelude::*;
 /// elsewhere; this card just channels a Plasma. Pin:
 /// `sts2-rl-agent@01c094d:sts2_env/cards/defect.py:730-731`. Bead
 /// `sts2-rs-a3ro`.
-pub(crate) fn play_ignition(state: &mut CombatState, _t: Option<CreatureUid>) -> EffectResult {
-    // C# `OrbCmd.Channel<PlasmaOrb>(cardPlay.Target.Player)`: the teammate
-    // channels the Plasma.
-    sts2_core::coop::with_card_target(state, |state| {
-        sts2_core::orbs::channel_orb(state, sts2_core::orbs::Orb::plasma());
-    });
+pub(crate) fn play_ignition(_state: &mut CombatState, _t: Option<CreatureUid>) -> EffectResult {
+    // AnyAlly — unplayable in solo.
     EffectResult::Resolved
 }
 

@@ -217,158 +217,6 @@ pub fn resolve_by_index(state: &mut RunState, option_idx: usize) -> Option<Event
     Some(outcome)
 }
 
-/// Structured per-option effect deltas for the PPO run-policy encoder's
-/// event payload features (GH #237). The encoder historically derived
-/// `gold_delta` / `hp_delta` by regex-scraping the option's English
-/// description; those numbers are already known to the engine, so this
-/// surfaces them directly.
-///
-/// Computed by cloning the run state, resolving the option on the clone,
-/// and diffing the scalar pools — so it captures BOTH declarative
-/// [`sts2_core::EventEffect`]s and direct-mutation handlers (the legacy
-/// `6ynt.4.x` style), and never touches the live state's RNG, reward
-/// queues, or `current_event`.
-/// The counts are GAINED/LOST pairs rather than one signed number because
-/// three events trade: Relic Trader takes a relic and gives one back, and a
-/// deck transform removes a card and adds one. Netting those to zero is what
-/// the payload used to do implicitly by not carrying them at all — the option
-/// then featurized identically to one that does nothing, and Stone of All
-/// Time's "drink a potion for +10 Max HP" looked exactly like a free +10.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct OptionEffectDelta {
-    /// Signed gold change (gain +, cost/pay −).
-    pub gold_delta: i32,
-    /// Signed current-HP change (heal +, damage −). A `GainMaxHp` also
-    /// bumps current HP by its contract, so a max-HP gain shows here too.
-    pub hp_delta: i32,
-    /// Signed max-HP change (independent of `hp_delta`).
-    pub max_hp_delta: i32,
-    /// Relics the option puts in your hands or on offer.
-    pub relics_gained: i32,
-    /// Relics it takes off you.
-    pub relics_lost: i32,
-    /// Potions gained or offered.
-    pub potions_gained: i32,
-    /// Potions drunk, discarded or traded away.
-    pub potions_lost: i32,
-    /// Cards added to the deck, plus card rewards put on offer (a
-    /// choose-1-of-3 counts as the one card it can become).
-    pub cards_gained: i32,
-    /// Cards removed from the deck.
-    pub cards_lost: i32,
-}
-
-/// How many entries `after` has that `before` does not, counting duplicates —
-/// i.e. `|after \ before|` over multisets.
-///
-/// Used both ways round to split a change into gained and lost, so a SWAP
-/// (one out, one in) reports `(1, 1)` instead of netting to nothing.
-fn multiset_added<T: Ord + Copy>(before: &[T], after: &[T]) -> i32 {
-    let mut remaining: std::collections::BTreeMap<T, i32> = std::collections::BTreeMap::new();
-    for item in before {
-        *remaining.entry(*item).or_insert(0) += 1;
-    }
-    let mut added = 0;
-    for item in after {
-        match remaining.get_mut(item) {
-            Some(n) if *n > 0 => *n -= 1,
-            _ => added += 1,
-        }
-    }
-    added
-}
-
-/// Preview the structured effect of resolving option `idx` of the
-/// currently-active event WITHOUT mutating `state`. Returns `None` when
-/// no event is active or `idx` is out of range for the presented option
-/// list (same guards as [`resolve_by_index`], which does the resolve on
-/// the throwaway clone).
-///
-/// Resolving on a clone is deterministic w.r.t. the live state: the
-/// preview advances only the clone's RNG, so a later real resolution of
-/// the same option (drawing from the untouched live RNG) yields the same
-/// deltas for RNG-dependent handlers. GH #237.
-///
-/// That exactness is clairvoyance wherever an option's payoff is rolled
-/// only once it is taken. Such options preview only their visible part
-/// ([`preview_visible_part`]); `tests/event_preview_no_peek.rs` checks every
-/// event for a preview that moves with the hidden seed.
-#[must_use]
-pub fn preview_option_effect(state: &RunState, idx: usize) -> Option<OptionEffectDelta> {
-    let mut clone = state.clone();
-    if !preview_visible_part(&mut clone, idx)? {
-        resolve_by_index(&mut clone, idx)?;
-    }
-    // "In your hands or on offer": under `direct_event_relic_grant` (what the
-    // arena and the PPO env both run) an event relic lands straight in
-    // `relics`, but the Python-parity flow queues it as a reward to confirm.
-    // Counting both keeps the feature reading the same number either way, and
-    // they cannot double-count — `grant_event_relic` takes one branch or the
-    // other. The two are appended so a queued reward reads as a gain, never a
-    // loss.
-    let relics = |s: &RunState| {
-        let mut v = s.relics.clone();
-        v.extend(s.relic_rewards.iter().map(|r| r.relic_id));
-        v
-    };
-    let potions = |s: &RunState| {
-        let mut v: Vec<i32> = s.potions.iter().map(|p| *p as i32).collect();
-        // Potion rewards are frequently `PotionReward::empty()` sentinels
-        // rolled at drain time, so they carry no identity to match on. A
-        // negative sentinel keeps them out of the owned multiset while still
-        // counting one apiece.
-        v.extend(
-            s.pending_rewards
-                .iter()
-                .filter(|r| matches!(r, sts2_core::Reward::Potion(_)))
-                .enumerate()
-                .map(|(i, _)| -1 - i32::try_from(i).unwrap_or(0)),
-        );
-        v
-    };
-    let cards = |s: &RunState| {
-        let mut v: Vec<i32> = s.master_deck.iter().map(|c| c.card_id as i32).collect();
-        v.extend(
-            s.pending_rewards
-                .iter()
-                .filter(|r| matches!(r, sts2_core::Reward::Card(_)))
-                .enumerate()
-                .map(|(i, _)| -1 - i32::try_from(i).unwrap_or(0)),
-        );
-        v
-    };
-    let (before_relics, after_relics) = (relics(state), relics(&clone));
-    let (before_potions, after_potions) = (potions(state), potions(&clone));
-    let (before_cards, after_cards) = (cards(state), cards(&clone));
-    Some(OptionEffectDelta {
-        gold_delta: clone.gold - state.gold,
-        hp_delta: clone.current_hp - state.current_hp,
-        max_hp_delta: clone.max_hp - state.max_hp,
-        relics_gained: multiset_added(&before_relics, &after_relics),
-        relics_lost: multiset_added(&after_relics, &before_relics),
-        potions_gained: multiset_added(&before_potions, &after_potions),
-        potions_lost: multiset_added(&after_potions, &before_potions),
-        cards_gained: multiset_added(&before_cards, &after_cards),
-        cards_lost: multiset_added(&after_cards, &before_cards),
-    })
-}
-
-/// Apply only the player-visible part of option `idx` when its payoff is
-/// rolled on pick. `Some(true)` = applied (skip the real resolve),
-/// `Some(false)` = an ordinary option, `None` = no event / bad index.
-fn preview_visible_part(state: &mut RunState, idx: usize) -> Option<bool> {
-    let id = state.current_event?;
-    let option_id = present(state)?.get(idx)?.option_id;
-    Some(match id {
-        EventId::CrystalSphere => super::act2_hive::crystal_sphere_apply_visible(state, option_id),
-        // The LOCKED grab (EndlessConveyor.cs: `GrabSomethingOffTheBelt` is
-        // disabled below 40 gold) cannot be taken, so it previews nothing;
-        // resolving it would eat the hidden next dish.
-        EventId::EndlessConveyor => !present(state)?.get(idx)?.enabled,
-        _ => false,
-    })
-}
-
 /// Pick the next allowed event from the current act's event pool.
 /// Mirrors Python `pick_event` at
 /// `sts2-rl-agent@01c094d:sts2_env/run/events.py:241`.
@@ -559,6 +407,11 @@ pub fn event_option_enabled_callback(state: &RunState, idx: usize) -> bool {
         .unwrap_or(true)
 }
 
+#[must_use]
+pub fn event_options_callback(state: &RunState) -> Vec<EventOptionInfo> {
+    present(state).unwrap_or_default()
+}
+
 /// `bind_pending_event` callback for [`sts2_core::run_manager::ContentCallbacks`].
 ///
 /// Rolls the pending room's event and enters it, as `PpoRunEnv`'s
@@ -580,6 +433,9 @@ pub fn bind_pending_event_callback(state: &mut RunState) {
 /// ([`super::act2_hive::endless_conveyor_before_event_started`]).
 pub fn begin_event(state: &mut RunState, event_id: EventId) {
     state.enter_event_room(event_id);
+    if event_id == EventId::WelcomeToWongos {
+        super::act2_hive_wave_b::reserve_wongo_featured(state);
+    }
     if event_id == EventId::FakeMerchant {
         super::act2_hive::fake_merchant_before_event_started(state);
     }
@@ -595,6 +451,12 @@ pub fn begin_event(state: &mut RunState, event_id: EventId) {
 /// stays for callers with no prior room entry (`force_event`, fixtures).
 pub fn begin_event_in_entered_room(state: &mut RunState, event_id: EventId) {
     state.bind_event(event_id);
+    if event_id == EventId::WelcomeToWongos {
+        super::act2_hive_wave_b::reserve_wongo_featured(state);
+    }
+    if event_id == EventId::RelicTrader {
+        super::act2_hive_wave_b::reserve_relic_trader_stock(state);
+    }
     if event_id == EventId::FakeMerchant {
         super::act2_hive::fake_merchant_before_event_started(state);
     }
@@ -624,7 +486,8 @@ pub fn resume_event_after_combat_callback(
         }
         EventEncounter::MysteriousKnight
         | EventEncounter::FakeMerchant
-        | EventEncounter::DenseVegetation => {}
+        | EventEncounter::DenseVegetation
+        | EventEncounter::PunchOff => {}
     }
 }
 
@@ -899,11 +762,11 @@ mod tests {
         let before_visited = rs.visited_event_ids.len();
 
         assert!(resolve_event_at_callback(&mut rs, 0));
-
-        assert!(
-            rs.current_event.is_none(),
-            "first-option handler should be a finished outcome that exits the event room"
-        );
+        if rs.current_event == Some(EventId::AbyssalBaths) {
+            assert_eq!(rs.event_state.page, 1);
+            assert!(resolve_event_at_callback(&mut rs, 1));
+        }
+        assert!(rs.current_event.is_none());
         assert_eq!(
             rs.visited_event_ids.len(),
             before_visited + 1,
@@ -933,7 +796,10 @@ mod tests {
         assert!(resolve_event_at_callback(&mut rs, 0));
         let first_visited: Vec<EventId> = rs.visited_event_ids.iter().copied().collect();
         assert_eq!(first_visited.len(), 1, "{first_visited:?}");
-
+        if rs.current_event == Some(EventId::AbyssalBaths) {
+            assert!(resolve_event_at_callback(&mut rs, 1));
+        }
+        assert!(rs.current_event.is_none());
         assert!(resolve_event_at_callback(&mut rs, 0));
         assert_eq!(
             rs.visited_event_ids.len(),
@@ -1162,114 +1028,5 @@ mod tests {
             Some(EventId::Neow),
             "fallback wraps to slot 0 via modulo",
         );
-    }
-
-    // ── preview_option_effect (GH #237) ──────────────────────────────
-
-    /// The reason the resource slots exist: Stone of All Time's Lift costs a
-    /// potion, and gold/HP/max-HP alone report `0 / +10 / +10` — byte-identical
-    /// to a free +10 Max HP.
-    #[test]
-    fn preview_option_effect_reports_the_potion_lift_drinks() {
-        use sts2_core::potions::PotionKind;
-        let mut rs = RunState::new();
-        rs.potions = vec![PotionKind::BlockPotion, PotionKind::FirePotion];
-        rs.potion_slot_indices = vec![0, 1];
-        rs.enter_event_room(EventId::StoneOfAllTime);
-        let idx = present(&rs)
-            .expect("options")
-            .iter()
-            .position(|o| o.option_id == "lift")
-            .expect("lift present");
-        let delta = preview_option_effect(&rs, idx).expect("previewable");
-        assert_eq!((delta.hp_delta, delta.max_hp_delta), (10, 10));
-        assert_eq!(delta.potions_lost, 1, "Lift drinks one potion");
-        assert_eq!(delta.potions_gained, 0);
-        assert_eq!(rs.potions.len(), 2, "preview must not drink it for real");
-    }
-
-    /// A SWAP has to read `(1, 1)`, not net to zero — netting is exactly how
-    /// Relic Trader used to featurize as an option that does nothing.
-    #[test]
-    fn preview_option_effect_reports_a_relic_trade_as_one_in_one_out() {
-        use sts2_core::relics::RelicId;
-        crate::cards::dispatch::ensure_installed();
-        let mut rs = RunState::new();
-        rs.act_index = 2;
-        rs.direct_event_relic_grant = true;
-        rs.relics = vec![
-            RelicId::Anchor,
-            RelicId::BloodVial,
-            RelicId::HappyFlower,
-            RelicId::Lantern,
-            RelicId::Pendulum,
-        ];
-        rs.relic_grab_bag_by_rarity.insert(
-            sts2_core::runstate::RelicRarity::Common,
-            vec![RelicId::BagOfMarbles, RelicId::Gorget, RelicId::MealTicket],
-        );
-        rs.relic_grab_bag_by_rarity.insert(
-            sts2_core::runstate::RelicRarity::Rare,
-            vec![RelicId::Brimstone, RelicId::Astrolabe, RelicId::CallingBell],
-        );
-        rs.enter_event_room(EventId::RelicTrader);
-        let delta = preview_option_effect(&rs, 0).expect("previewable");
-        assert_eq!((delta.relics_gained, delta.relics_lost), (1, 1));
-        assert_eq!(rs.relics.len(), 5, "preview must not trade for real");
-    }
-
-    #[test]
-    fn preview_option_effect_reads_gold_gain_without_mutating() {
-        // TrashHeap option 1 ("grab") gains 100 gold (see
-        // `resolve_finished_outcome_clears_current_event`).
-        let mut rs = RunState::new();
-        rs.enter_event_room(EventId::TrashHeap);
-        let gold_before = rs.gold;
-        let delta = preview_option_effect(&rs, 1).expect("option present");
-        assert_eq!(delta.gold_delta, 100);
-        assert_eq!(delta.hp_delta, 0);
-        assert_eq!(delta.max_hp_delta, 0);
-        // Preview must leave the live state untouched: gold and the bound
-        // event both unchanged, so the real resolve still fires later.
-        assert_eq!(rs.gold, gold_before);
-        assert_eq!(rs.current_event, Some(EventId::TrashHeap));
-    }
-
-    #[test]
-    fn preview_option_effect_reads_hp_cost() {
-        // TrashHeap option 0 ("dive_in") loses 8 HP (and grants a relic —
-        // no gold change).
-        let mut rs = RunState::new();
-        rs.enter_event_room(EventId::TrashHeap);
-        let delta = preview_option_effect(&rs, 0).expect("option present");
-        assert_eq!(delta.gold_delta, 0);
-        assert_eq!(delta.hp_delta, -8);
-        assert_eq!(delta.max_hp_delta, 0);
-        assert_eq!(rs.current_event, Some(EventId::TrashHeap));
-    }
-
-    #[test]
-    fn preview_option_effect_reads_heal() {
-        // AbyssalBaths option 1 ("abstain") heals 10 HP; seed missing HP so
-        // the heal lands fully rather than clamping at max.
-        let mut rs = RunState::new();
-        rs.max_hp = 80;
-        rs.current_hp = 50;
-        rs.enter_event_room(EventId::AbyssalBaths);
-        let delta = preview_option_effect(&rs, 1).expect("option present");
-        assert_eq!(delta.hp_delta, 10);
-        assert_eq!(delta.gold_delta, 0);
-        assert_eq!(rs.current_hp, 50, "preview must not heal the live state");
-    }
-
-    #[test]
-    fn preview_option_effect_none_out_of_range_or_no_event() {
-        // No active event → None.
-        let rs = RunState::new();
-        assert!(preview_option_effect(&rs, 0).is_none());
-        // Active event but idx past the presented option list → None.
-        let mut rs = RunState::new();
-        rs.enter_event_room(EventId::TrashHeap);
-        assert!(preview_option_effect(&rs, 99).is_none());
     }
 }

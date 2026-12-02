@@ -26,7 +26,7 @@ use crate::dotnet_rng::Rng as CombatRng;
 // MonsterId — free-form string identifier for parity export
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, sts2env_derive::CausalHash)]
 pub struct MonsterId(pub &'static str);
 
 impl From<MonsterKind> for MonsterId {
@@ -46,6 +46,7 @@ impl From<MonsterKind> for MonsterId {
 /// match is exhaustive, which is the correctness invariant we want.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
+#[derive(sts2env_derive::CausalHash)]
 pub enum MonsterKind {
     /// Nibbit — DSL-driven (BUTT/SLICE/HISS rotation, see
     /// `sts2-content::monsters::act1_weak::create_nibbit_ai`). HP 45.
@@ -2497,13 +2498,19 @@ pub mod test_subject {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
+#[derive(sts2env_derive::CausalHash)]
 pub enum Intent {
     /// `IntentType.ATTACK` — single-hit attack.
     /// Python: `attack_intent(damage)`.
-    Attack { damage: i32 },
+    Attack {
+        damage: i32,
+    },
     /// `IntentType.MULTI_ATTACK` — `hits` strikes of `damage` each.
     /// Python: `multi_attack_intent(damage, hits)`.
-    MultiAttack { damage: i32, hits: u8 },
+    MultiAttack {
+        damage: i32,
+        hits: u8,
+    },
     /// `IntentType.DEFEND` — gain block. The block amount is the
     /// monster's per-move constant; Python's `defend_intent()` carries
     /// no payload (`intents.py:35-36`) — the Rust enrichment encodes
@@ -2514,7 +2521,9 @@ pub enum Intent {
     ///
     /// `block = 0` is the "unspecified / look at the move's
     /// effect_fn" sentinel — audits should refine in-place.
-    Defend { block: i32 },
+    Defend {
+        block: i32,
+    },
     /// `IntentType.BUFF` — apply self-buff (Strength, Ritual, etc).
     /// Python's `buff_intent()` is unit-payload (`intents.py:39-40`);
     /// the Rust enrichment encodes the buff `kind` + `amount` at the
@@ -2543,6 +2552,7 @@ pub enum Intent {
     },
     /// `IntentType.DEBUFF_STRONG` — apply a stronger debuff (e.g. Vulnerable+Weak).
     DebuffStrong,
+    CardDebuff,
     /// `IntentType.SLEEP` — skip turn (Lagavulin).
     Sleep,
     /// `IntentType.STUN` — stunned, skip turn.
@@ -2577,7 +2587,9 @@ pub enum Intent {
     /// (`../sts2-wiki/decompiled/v0.103.2/MegaCrit.Sts2.Core.Models.Monsters/GasBomb.cs`)
     /// and WaterfallGiant AboutToBlow → EXPLODE (deferred sibling
     /// bead `sts2-rs-wz8qc`). Bead `sts2-rs-f99e7`.
-    DeathBlow { damage: i32 },
+    DeathBlow {
+        damage: i32,
+    },
     /// `IntentType.ESCAPE` — the monster flees combat. Mirrors C#
     /// `MegaCrit.Sts2.Core.MonsterMoves.Intents.EscapeIntent`
     /// (an `AbstractIntent` with `IntentType.Escape`, prefix
@@ -2606,6 +2618,7 @@ impl Intent {
             Intent::Buff { .. } => "BUFF",
             Intent::Debuff { .. } => "DEBUFF",
             Intent::DebuffStrong => "DEBUFF_STRONG",
+            Intent::CardDebuff => "CARD_DEBUFF",
             Intent::Sleep => "SLEEP",
             Intent::Stun => "STUN",
             Intent::StatusCard => "STATUS_CARD",
@@ -2652,6 +2665,7 @@ impl Intent {
             Intent::Buff { .. } => IntentKindTag::Buff,
             Intent::Debuff { .. } => IntentKindTag::Debuff,
             Intent::DebuffStrong => IntentKindTag::DebuffStrong,
+            Intent::CardDebuff => IntentKindTag::CardDebuff,
             Intent::Sleep => IntentKindTag::Sleep,
             Intent::Stun => IntentKindTag::Stun,
             Intent::StatusCard => IntentKindTag::StatusCard,
@@ -2668,6 +2682,7 @@ impl Intent {
 /// the history struct stays POD-`Copy` and small.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
+#[derive(sts2env_derive::CausalHash)]
 pub enum IntentKindTag {
     Attack,
     MultiAttack,
@@ -2675,6 +2690,7 @@ pub enum IntentKindTag {
     Buff,
     Debuff,
     DebuffStrong,
+    CardDebuff,
     Sleep,
     Stun,
     StatusCard,
@@ -2705,7 +2721,7 @@ pub enum IntentKindTag {
 /// `CANNOT_REPEAT` semantics
 /// (`sts2_env/core/enums.py:174-178`,
 /// `sts2_env/monsters/state_machine.py::RandomBranchState`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, sts2env_derive::CausalHash)]
 pub struct IntentHistory {
     /// The previous intent's variant tag, if any. `None` on turn 0.
     pub last_kind: Option<IntentKindTag>,

@@ -182,7 +182,7 @@ pub const ROUND_TEA_PARTY_FIGHT_DAMAGE: i32 = 11;
 fn round_tea_party_enjoy_tea(state: &mut RunState) -> EventOutcome {
     let missing = state.max_hp - state.current_hp;
     state.heal(missing);
-    state.offer_relic_rewards(RelicId::RoyalPoison, 1);
+    state.grant_event_relic(RelicId::RoyalPoison);
     EventOutcome::finished("Gained Royal Poison relic, healed to full.")
 }
 
@@ -203,19 +203,12 @@ fn round_tea_party_pick_fight(state: &mut RunState) -> EventOutcome {
 /// `ContinueFight`: C# `RoundTeaParty.cs:67-70` — 11 unblockable self-damage,
 /// then `RelicCmd.Obtain(RelicFactory.PullNextRelicFromFront(player))` (a DIRECT
 /// obtain of the next front relic at a `rewards`-rolled rarity), then finish.
-///
-/// **Approximation:** C# `PullFromFront` uses filter `_ => true` (no owned-skip),
-/// whereas [`RunState::pop_relic_from_grab_bag`] skips already-owned relics. This
-/// is page-1 only — the effect-parity harness resolves a single option per entry,
-/// so `pick_fight` (the page-0 option it tests) never reaches here, and the exact
-/// pulled relic is not cross-engine-validated at this pin.
 fn round_tea_party_continue_fight(state: &mut RunState) -> EventOutcome {
     let lost = state.lose_hp(ROUND_TEA_PARTY_FIGHT_DAMAGE);
     // No earlier `base.Rng` read: the v0.113.0 rarity is read #1.
     let rarity = super::event_relic_rarity(state, "ROUND_TEA_PARTY", 0);
-    if let Some(id) = state.pop_relic_from_grab_bag(rarity) {
-        state.grant_event_relic(id);
-    }
+    let id = state.pull_unrestricted_relic_from_front(rarity);
+    state.grant_event_relic(id);
     EventOutcome::finished(format!("Took {lost} damage, claimed a relic."))
 }
 
@@ -522,7 +515,11 @@ fn self_help_book_options(state: &RunState, _spec: &EventSpec) -> Vec<EventOptio
     vec![
         EventOptionInfo {
             option_id: "read_back",
-            loc_key: "SELF_HELP_BOOK.pages.INITIAL.options.READ_THE_BACK",
+            loc_key: if attack {
+                "SELF_HELP_BOOK.pages.INITIAL.options.READ_THE_BACK"
+            } else {
+                "SELF_HELP_BOOK.pages.INITIAL.options.READ_THE_BACK_LOCKED"
+            },
             vars: Vec::new(),
             title_vars: Vec::new(),
             label: "Read the Back".to_string(),
@@ -531,7 +528,11 @@ fn self_help_book_options(state: &RunState, _spec: &EventSpec) -> Vec<EventOptio
         },
         EventOptionInfo {
             option_id: "read_passage",
-            loc_key: "SELF_HELP_BOOK.pages.INITIAL.options.READ_PASSAGE",
+            loc_key: if skill {
+                "SELF_HELP_BOOK.pages.INITIAL.options.READ_PASSAGE"
+            } else {
+                "SELF_HELP_BOOK.pages.INITIAL.options.READ_PASSAGE_LOCKED"
+            },
             vars: Vec::new(),
             title_vars: Vec::new(),
             label: "Read a Passage".to_string(),
@@ -540,7 +541,11 @@ fn self_help_book_options(state: &RunState, _spec: &EventSpec) -> Vec<EventOptio
         },
         EventOptionInfo {
             option_id: "read_entire",
-            loc_key: "SELF_HELP_BOOK.pages.INITIAL.options.READ_ENTIRE_BOOK",
+            loc_key: if power {
+                "SELF_HELP_BOOK.pages.INITIAL.options.READ_ENTIRE_BOOK"
+            } else {
+                "SELF_HELP_BOOK.pages.INITIAL.options.READ_ENTIRE_BOOK_LOCKED"
+            },
             vars: Vec::new(),
             title_vars: Vec::new(),
             label: "Read Entire Book".to_string(),
@@ -786,23 +791,28 @@ pub const SUNKEN_TREASURY_SMALL_GOLD: i32 = 60;
 /// `SunkenTreasury.second_chest` gold (`shared.py:1659`, 333 ±30).
 pub const SUNKEN_TREASURY_LARGE_GOLD: i32 = 333;
 
+fn sunken_treasury_gold(state: &RunState) -> (i32, i32) {
+    // CalculateVars rolls small then large on the private event stream.
+    let mut rng = state.rng.named("SUNKEN_TREASURY");
+    (
+        SUNKEN_TREASURY_SMALL_GOLD + rng.next_int_exclusive(-8, 8),
+        SUNKEN_TREASURY_LARGE_GOLD + rng.next_int_exclusive(-30, 31),
+    )
+}
+
 fn sunken_treasury_first_chest(state: &mut RunState) -> EventOutcome {
-    state.gain_gold(SUNKEN_TREASURY_SMALL_GOLD);
-    EventOutcome::finished(format!("Gained {SUNKEN_TREASURY_SMALL_GOLD} gold."))
+    let gold = sunken_treasury_gold(state).0;
+    state.gain_gold(gold);
+    EventOutcome::finished(format!("Gained {gold} gold."))
 }
 
 fn sunken_treasury_second_chest(state: &mut RunState) -> EventOutcome {
-    // C# `SunkenTreasury.SecondChest`: gain gold, then
-    // `AddCurseToDeck<Greed>` — an unconditional deck append. (The ±30 gold
-    // variance off the event Rng is a separate roll still pinned flat to the
-    // base — `6ynt.4.rng`.)
-    state.gain_gold(SUNKEN_TREASURY_LARGE_GOLD);
+    let gold = sunken_treasury_gold(state).1;
+    state.gain_gold(gold);
     if let Some(curse) = card_pod_from_id(CardId::Greed, false) {
         state.add_card_to_deck_with_hooks(curse, sts2_core::relic_effects::AddSource::EventGain);
     }
-    EventOutcome::finished(format!(
-        "Gained {SUNKEN_TREASURY_LARGE_GOLD} gold, gained a Greed curse."
-    ))
+    EventOutcome::finished(format!("Gained {gold} gold, gained a Greed curse."))
 }
 
 const SUNKEN_TREASURY_OPTIONS: &[EventOptionSpec] = &[
@@ -810,12 +820,9 @@ const SUNKEN_TREASURY_OPTIONS: &[EventOptionSpec] = &[
         option_id: "first_chest",
         loc_key: "SUNKEN_TREASURY.pages.INITIAL.options.FIRST_CHEST",
         default_label: "Small Chest",
-        default_description: "Gain ~60 gold.",
-        default_vars: &[(
-            "SmallChestGold",
-            EventVarSpec::Int(SUNKEN_TREASURY_SMALL_GOLD as i64),
-        )],
-        vars_fn: None,
+        default_description: "Gain gold.",
+        default_vars: &[],
+        vars_fn: Some(|s| vec![("SmallChestGold", sunken_treasury_gold(s).0.into())]),
         title_vars_fn: None,
         handler: sunken_treasury_first_chest,
     },
@@ -823,22 +830,27 @@ const SUNKEN_TREASURY_OPTIONS: &[EventOptionSpec] = &[
         option_id: "second_chest",
         loc_key: "SUNKEN_TREASURY.pages.INITIAL.options.SECOND_CHEST",
         default_label: "Large Chest",
-        default_description: "Gain ~333 gold + Greed curse.",
-        default_vars: &[(
-            "LargeChestGold",
-            EventVarSpec::Int(SUNKEN_TREASURY_LARGE_GOLD as i64),
-        )],
-        vars_fn: None,
+        default_description: "Gain gold and a Greed curse.",
+        default_vars: &[],
+        vars_fn: Some(|s| vec![("LargeChestGold", sunken_treasury_gold(s).1.into())]),
         title_vars_fn: None,
         handler: sunken_treasury_second_chest,
     },
 ];
 
+fn sunken_treasury_options(state: &RunState, spec: &EventSpec) -> Vec<EventOptionInfo> {
+    let (small, large) = sunken_treasury_gold(state);
+    let mut options = default_option_info_from_spec(state, spec);
+    options[0].label = format!("Small Chest (+{small}g)");
+    options[1].label = format!("Large Chest (+{large}g, Greed)");
+    options
+}
+
 pub const SUNKEN_TREASURY: EventSpec = EventSpec {
     id: EventId::SunkenTreasury,
     python_name: "SunkenTreasury",
     is_allowed: always_allowed,
-    generate_options: default_option_info_from_spec,
+    generate_options: sunken_treasury_options,
     options: SUNKEN_TREASURY_OPTIONS,
 };
 
@@ -2023,15 +2035,20 @@ fn trial_reject(state: &mut RunState) -> EventOutcome {
     }
 }
 
-fn trial_double_down(_state: &mut RunState) -> EventOutcome {
-    // `Trial.DoubleDown` (`Trial.cs:128-132`) only opens the abandon-run
-    // CONFIRM popup — no run state changes. Live, confirming abandons the run
-    // and cancelling leaves the player on this page. The engine has no
-    // abandon path, and staying put would let a fixed policy loop forever, so
-    // this finishes the event with no effect — the same outcome the C#
-    // headless oracle produces (it no-ops the popup, sees the event did not
-    // advance, and force-finishes to the map).
-    EventOutcome::finished("Doubled down; the trial is abandoned.")
+const TRIAL_PAGE_CONFIRM_ABANDON: u8 = 3;
+
+fn trial_double_down(state: &mut RunState) -> EventOutcome {
+    state.event_state.page = TRIAL_PAGE_CONFIRM_ABANDON;
+    EventOutcome {
+        finished: false,
+        description: "Abandon this run?".into(),
+        effects: Vec::new(),
+    }
+}
+
+fn trial_confirm_abandon(state: &mut RunState) -> EventOutcome {
+    state.was_abandoned = true;
+    EventOutcome::finished("Abandoned the run.")
 }
 
 fn trial_merchant_guilty(state: &mut RunState) -> EventOutcome {
@@ -2131,6 +2148,7 @@ fn trial_page_option_ids(state: &RunState) -> &'static [&'static str] {
             _ => &["nondescript_guilty", "nondescript_innocent"],
         },
         TRIAL_PAGE_REJECT => &["reject_accept", "double_down"],
+        TRIAL_PAGE_CONFIRM_ABANDON => &["confirm_abandon", "cancel_abandon"],
         _ => &["accept", "reject"],
     }
 }
@@ -2235,8 +2253,22 @@ const TRIAL_OPTIONS: &[EventOptionSpec] = &[
         "double_down",
         "TRIAL.pages.REJECT.options.DOUBLE_DOWN",
         "Double Down",
-        "Abandon the run.",
+        "Confirm whether to abandon the run.",
         trial_double_down,
+    ),
+    trial_option(
+        "confirm_abandon",
+        "",
+        "Abandon",
+        "End this run.",
+        trial_confirm_abandon,
+    ),
+    trial_option(
+        "cancel_abandon",
+        "",
+        "Cancel",
+        "Return to the trial.",
+        trial_reject,
     ),
 ];
 
@@ -2501,9 +2533,9 @@ fn wood_carvings_transform(
         // deck card (rarity via the C#-discriminant rank fn; Basic == 1).
         let rank = sts2_core::lookup_card_rarity_rank();
         let version = state.game_version;
-        let idx = state.master_deck.iter().position(|c| match rank {
-            Some(f) => f(c.card_id, version) == 1,
-            None => true,
+        let idx = state.master_deck.iter().position(|c| {
+            crate::cards::spec_index::card_is_removable_instance(c)
+                && rank.is_some_and(|f| f(c.card_id, version) == 1)
         });
         if let Some(idx) = idx {
             state.master_deck.remove(idx);
@@ -3203,14 +3235,30 @@ mod tests {
     }
 
     #[test]
-    fn round_tea_party_enjoy_tea_heals_and_queues_relic() {
+    fn round_tea_party_enjoy_tea_heals_and_obtains_royal_poison() {
         let mut rs = fresh_state();
+        rs.direct_event_relic_grant = true;
         rs.current_hp = 10;
         let outcome = (ROUND_TEA_PARTY.options[0].handler)(&mut rs);
         assert!(outcome.finished);
         assert_eq!(rs.current_hp, rs.max_hp);
-        assert_eq!(rs.relic_rewards.len(), 1);
-        assert_eq!(rs.relic_rewards[0].relic_id, RelicId::RoyalPoison);
+        assert!(rs.relics.contains(&RelicId::RoyalPoison));
+        assert!(rs.relic_rewards.is_empty());
+    }
+
+    #[test]
+    fn round_tea_party_continue_fight_grants_circlet_when_bag_is_empty() {
+        let mut rs = RunState::new();
+        rs.direct_event_relic_grant = true;
+        let hp = rs.current_hp;
+        let counter = rs.rng.rewards.counter();
+        assert!(!round_tea_party_pick_fight(&mut rs).finished);
+        assert_eq!(rs.rng.rewards.counter(), counter);
+        assert!(round_tea_party_continue_fight(&mut rs).finished);
+        assert_eq!(rs.current_hp, hp - ROUND_TEA_PARTY_FIGHT_DAMAGE);
+        assert_eq!(rs.relics, [RelicId::Circlet]);
+        assert_eq!(rs.rng.rewards.counter(), counter + 1);
+        assert!(rs.pending_rewards.is_empty());
     }
 
     #[test]
@@ -3382,21 +3430,29 @@ mod tests {
     }
 
     #[test]
-    fn sunken_treasury_first_chest_gains_60() {
-        let mut rs = fresh_state();
-        let gold_before = rs.gold;
-        let outcome = (SUNKEN_TREASURY.options[0].handler)(&mut rs);
-        assert!(outcome.finished);
-        assert_eq!(rs.gold, gold_before + SUNKEN_TREASURY_SMALL_GOLD);
-    }
-
-    #[test]
-    fn sunken_treasury_second_chest_gains_333() {
-        let mut rs = fresh_state();
-        let gold_before = rs.gold;
-        let outcome = (SUNKEN_TREASURY.options[1].handler)(&mut rs);
-        assert!(outcome.finished);
-        assert_eq!(rs.gold, gold_before + SUNKEN_TREASURY_LARGE_GOLD);
+    fn sunken_treasury_displays_and_pays_both_seeded_amounts() {
+        let rs = fresh_state();
+        let mut rng = rs.rng.named("SUNKEN_TREASURY");
+        let expected = [
+            52 + rng.next_int_exclusive(0, 16),
+            303 + rng.next_int_exclusive(0, 61),
+        ];
+        let options = (SUNKEN_TREASURY.generate_options)(&rs, &SUNKEN_TREASURY);
+        for (idx, amount) in expected.into_iter().enumerate() {
+            assert_eq!(options[idx].vars[0].1, amount.into());
+            assert!(options[idx].label.contains(&format!("+{amount}g")));
+            let mut branch = rs.clone();
+            assert!((SUNKEN_TREASURY.options[idx].handler)(&mut branch).finished);
+            assert_eq!(branch.gold, rs.gold + amount);
+            assert_eq!(
+                branch
+                    .master_deck
+                    .iter()
+                    .any(|c| c.card_id == CardId::Greed),
+                idx == 1
+            );
+            assert_eq!(branch.rng.rewards.counter(), rs.rng.rewards.counter());
+        }
     }
 
     #[test]

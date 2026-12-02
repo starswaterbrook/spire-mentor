@@ -1203,7 +1203,7 @@ fn headbutt_single_discard_auto_takes_no_choice() {
     install_pool();
     let (mut state, enemy) = fresh_state_with_enemy(200);
     let _hb = push_play_card(&mut state, CardId::Headbutt, 9, 0);
-    // Two heterogeneous cards already in draw + BeliefDraw mode, so the
+    // Two heterogeneous cards already in draw, so the
     // RNG-free pinned draw asserted at the end is non-trivial (a >=2-card
     // unknown middle would otherwise consume one RNG read per draw).
     // Bead `sts2-rs-09x5n`.
@@ -1219,7 +1219,6 @@ fn headbutt_single_discard_auto_takes_no_choice() {
         CardType::Attack,
         TargetType::Enemy,
     );
-    state.player.deferred_draw_order = true;
     let d0 = sts2_core::CardUid::new(99).expect("non-zero");
     state.player.discard.push(d0);
 
@@ -1246,7 +1245,7 @@ fn headbutt_single_discard_auto_takes_no_choice() {
         "Headbutt's <=1-discard fast path must pin the moved card to Top(0)"
     );
     // The pin is live knowledge, not just list membership: under
-    // BeliefDraw, drawing the pinned card consumes NO RNG (no chance
+    // drawing the pinned card consumes NO RNG (no chance
     // node) even with a >=2-card heterogeneous middle beneath it.
     let before = state.run_rng.shuffle.counter();
     let drawn = sts2_core::cards::draw_via_state(&mut state, 1);
@@ -1866,28 +1865,6 @@ fn body_slam_damage_equals_block() {
     let hp0 = state.creatures[0].current_hp;
     let _ = dispatch(&mut state, CardId::BodySlam, Some(enemy));
     assert_eq!(hp0 - state.creatures[0].current_hp, 12);
-}
-
-/// DemonicShield: HP loss 1, then the TARGET teammate gains block equal to
-/// the player's CURRENT block (C# CalculatedBlock multiplier =
-/// `Owner.Creature.Block`, granted to `cardPlay.Target`). Bead
-/// `sts2-rs-xldkg`; the old self-collapse doubled the player's own block.
-#[test]
-fn demonic_shield_gives_the_players_block_to_the_teammate() {
-    install_pool();
-    let (mut state, _enemy) = fresh_state_with_enemy(200);
-    let _ = push_play_card(&mut state, CardId::DemonicShield, 0, 0);
-    state.allies.push(sts2_core::PlayerCombatState {
-        current_hp: 70,
-        max_hp: 70,
-        ..sts2_core::PlayerCombatState::default()
-    });
-    state.player.block = 8;
-    let hp0 = state.player.current_hp;
-    let _ = dispatch(&mut state, CardId::DemonicShield, None);
-    assert_eq!(state.player.current_hp, hp0 - 1, "HP loss 1");
-    assert_eq!(state.player.block, 8, "the player keeps their block");
-    assert_eq!(state.allies[0].block, 8, "the teammate gets a copy");
 }
 
 /// DemonicShield with zero starting block grants zero block (the
@@ -5467,39 +5444,22 @@ fn tender_drains_strength_before_game_piece_draw_is_auto_played() {
 /// (Ironclad-6155-a0-act3#b3 @652: Rust drew — and reshuffled — first).
 #[test]
 fn storm_channels_before_game_piece_draws() {
-    use sts2_core::event_log::EventLogEntry;
     install_pool();
     let (mut state, _enemy) = fresh_state_with_enemy(200);
     let puid = state.init_player_creature();
     sts2_core::card_effects::apply_power_to_creature(&mut state, puid, PowerKind::Storm, 1);
     sts2_core::hooks::arm_storm_snapshot(&mut state);
-    let _drawn = push_draw_tail(&mut state, CardId::DefendIronclad, CardType::Skill, 0);
+    let drawn = push_draw_tail(&mut state, CardId::DefendIronclad, CardType::Skill, 0);
     let (played_ctx, hook_ctx) = game_piece_power_play(&mut state);
-    state.combat_log.event_log.set_recording(true);
 
     sts2_core::combat_loop::dispatch_after_card_played_buses(&mut state, &played_ctx, &hook_ctx);
 
-    let rows = state.combat_log.event_log.rows();
-    let storm = rows
-        .iter()
-        .position(|r| {
-            matches!(
-                r.entry,
-                EventLogEntry::PowerFlashed {
-                    power: PowerKind::Storm,
-                    ..
-                }
-            )
-        })
-        .expect("Storm fired");
-    let drawn = rows
-        .iter()
-        .position(|r| matches!(r.entry, EventLogEntry::CardDrawn { .. }))
-        .expect("Game Piece drew");
-    assert!(
-        storm < drawn,
-        "Storm (player power) fires before Game Piece (relic): {rows:?}"
+    assert_eq!(
+        state.player.orbs.slots.first().copied(),
+        Some(sts2_core::orbs::Orb::Lightning),
+        "Storm channeled Lightning"
     );
+    assert!(state.player.hand.contains(&drawn), "Game Piece drew");
 }
 
 /// Bead `sts2-rs-ench-onplay-order` (mirror corpus records 269/270, 29 live

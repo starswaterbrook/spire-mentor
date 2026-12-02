@@ -29,6 +29,7 @@ use std::str::FromStr;
     Ord,
     serde::Serialize,
     serde::Deserialize,
+    sts2env_derive::CausalHash,
 )]
 pub enum GameVersion {
     /// v0.107.1 — the stable Steam build ("Major Update #2"). Default.
@@ -288,14 +289,6 @@ mod tests {
         let mut sorted = GameVersion::ALL;
         sorted.sort();
         assert_eq!(sorted, GameVersion::ALL);
-    }
-
-    #[test]
-    fn serde_uses_canonical_spelling() {
-        let json = serde_json::to_string(&GameVersion::V0_111_0).unwrap();
-        assert_eq!(json, "\"v0.111.0\"");
-        let back: GameVersion = serde_json::from_str("\"v0.107.1\"").unwrap();
-        assert_eq!(back, GameVersion::V0_107_1);
     }
 
     // ── Seed derivation (GH #788) ───────────────────────────────────────

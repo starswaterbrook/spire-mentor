@@ -3,9 +3,8 @@
 //! The per-character `*_specs_generated.rs` files declare hundreds of
 //! `pub const fn <snake_name>() -> CardSpec` factories but do not
 //! enumerate them. This module hand-rolls one `&[fn() -> CardSpec]`
-//! slice per character, surfaced to
-//! [`super::super::names::deck_card_spec_registry`] so that every card
-//! whose dispatch handler exists is also listed as deck-buildable.
+//! slice per character, powering [`deck_card_spec_pool`] and
+//! [`find_deck_card_spec`] for runtime relic/reward spec lookups.
 //!
 //! Bead `sts2-rs-pjln` (cliext H4). Lists are hand-curated from the
 //! generated files at pin `01c094d`; when the regen scripts add a new
@@ -2570,6 +2569,118 @@ const fn v0111_card_character(card_id: CardId) -> Option<CharacterId> {
     }
 }
 
+/// Ordered list of card factories (curated hand-rolled entries first, then
+/// auto-generated per-character/colorless/status slices without duplicates).
+fn deck_card_spec_factories() -> Vec<(CardId, fn() -> CardSpec)> {
+    use crate::cards::ironclad_basic;
+
+    let curated: Vec<(CardId, fn() -> CardSpec)> = vec![
+        (CardId::StrikeIronclad, ironclad_basic::strike),
+        (CardId::DefendIronclad, ironclad_basic::defend),
+        (CardId::Bash, ironclad_basic::bash),
+        (CardId::AscendersBane, ironclad_basic::ascenders_bane),
+        (CardId::StrikeSilent, crate::cards::silent::strike_silent::spec),
+        (CardId::DefendSilent, crate::cards::silent::defend_silent::spec),
+        (CardId::Neutralize, crate::cards::silent::neutralize::spec),
+        (CardId::Survivor, crate::cards::silent::survivor::spec),
+        (CardId::Anger, crate::cards::ironclad::anger::spec),
+        (CardId::Armaments, crate::cards::ironclad::armaments::spec),
+        (CardId::BodySlam, crate::cards::ironclad::body_slam::spec),
+        (CardId::Headbutt, crate::cards::ironclad::headbutt::spec),
+        (CardId::IronWave, crate::cards::ironclad::iron_wave::spec),
+        (
+            CardId::PerfectedStrike,
+            crate::cards::ironclad::perfected_strike::spec,
+        ),
+        (
+            CardId::PommelStrike,
+            crate::cards::ironclad::pommel_strike::spec,
+        ),
+        (CardId::ShrugItOff, crate::cards::ironclad::shrug_it_off::spec),
+        (
+            CardId::SwordBoomerang,
+            crate::cards::ironclad::sword_boomerang::spec,
+        ),
+        (
+            CardId::Thunderclap,
+            crate::cards::ironclad::thunderclap::spec,
+        ),
+        (CardId::TrueGrit, crate::cards::ironclad::true_grit::spec),
+        (CardId::TwinStrike, crate::cards::ironclad::twin_strike::spec),
+        (CardId::Inflame, crate::cards::ironclad::inflame::spec),
+        (CardId::BladeDance, crate::cards::silent::blade_dance::spec),
+        (
+            CardId::CloakAndDagger,
+            crate::cards::silent::cloak_and_dagger::spec,
+        ),
+        (CardId::DaggerSpray, crate::cards::silent::dagger_spray::spec),
+        (CardId::DaggerThrow, crate::cards::silent::dagger_throw::spec),
+        (
+            CardId::DeadlyPoison,
+            crate::cards::silent::deadly_poison::spec,
+        ),
+        (CardId::Deflect, crate::cards::silent::deflect::spec),
+        (
+            CardId::DodgeAndRoll,
+            crate::cards::silent::dodge_and_roll::spec,
+        ),
+        (
+            CardId::PiercingWail,
+            crate::cards::silent::piercing_wail::spec,
+        ),
+        (
+            CardId::PoisonedStab,
+            crate::cards::silent::poisoned_stab::spec,
+        ),
+        (CardId::SuckerPunch, crate::cards::silent::sucker_punch::spec),
+        (CardId::Convergence, crate::cards::regent::convergence),
+        (CardId::StrikeRegent, crate::cards::regent::strike_regent),
+        (CardId::DefendRegent, crate::cards::regent::defend_regent),
+        (CardId::FallingStar, crate::cards::regent::falling_star),
+        (CardId::Venerate, crate::cards::regent::venerate),
+    ];
+
+    let covered: std::collections::HashSet<CardId> = curated.iter().map(|(id, _)| *id).collect();
+    let mut merged = curated;
+    for slice in [
+        IRONCLAD_SPECS,
+        SILENT_SPECS,
+        DEFECT_SPECS,
+        REGENT_SPECS,
+        NECROBINDER_SPECS,
+        COLORLESS_SPECS,
+        STATUS_SPECS,
+    ] {
+        for factory in slice {
+            let spec = factory();
+            if covered.contains(&spec.id) {
+                continue;
+            }
+            merged.push((spec.id, *factory));
+        }
+    }
+    merged
+}
+
+/// Public view of the deck-buildable card pool.
+#[must_use]
+pub fn deck_card_spec_pool() -> Vec<CardSpec> {
+    deck_card_spec_factories()
+        .into_iter()
+        .map(|(_, f)| f())
+        .collect()
+}
+
+/// Look `card_id` up in a [`deck_card_spec_pool`] snapshot, falling back to
+/// [`V0111_ONLY_SPECS`].
+#[must_use]
+pub fn find_deck_card_spec(pool: &[CardSpec], card_id: CardId) -> Option<CardSpec> {
+    pool.iter()
+        .find(|s| s.id == card_id)
+        .copied()
+        .or_else(|| V0111_ONLY_SPECS.iter().map(|f| f()).find(|spec| spec.id == card_id))
+}
+
 /// Map a [`sts2_core::card_rewards::RewardRarity`] onto the
 /// content-side [`CardRarity`] used by every [`CardSpec`]. Reward rolls
 /// only ever produce `Common`/`Uncommon`/`Rare`, so the mapping is
@@ -3864,7 +3975,6 @@ mod tests {
     /// longer occupies offer index 0 and shifts the lockstep pick. Mirrors C#
     /// `FromDeckForRemoval`'s `Where(IsRemovable)` filter.
     #[test]
-    #[serial_test::serial(global_registry)]
     fn removal_offer_order_excludes_eternal_curse() {
         use sts2_core::runstate::RunState;
         crate::cards::dispatch::install_default_registry();

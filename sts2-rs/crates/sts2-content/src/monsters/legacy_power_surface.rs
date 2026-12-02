@@ -71,14 +71,14 @@ fn push_new_player_power(state: &mut CombatState, kind: PowerKind, amount: i32) 
 /// Weak / Vulnerable / Frail. For signed *stat* powers use
 /// [`apply_signed_power_to_player`]. Bead `sts2-rs-fad0f`.
 ///
-/// Co-op: lands on every player the enemy turn reaches
-/// ([`sts2_core::coop::each_player`]).
 pub(crate) fn apply_power_to_player_via_legacy_surface(
     state: &mut CombatState,
     kind: PowerKind,
     amount: i32,
 ) {
-    sts2_core::coop::each_player(state, |state| apply_to_seated(state, kind, amount));
+    if !state.is_over {
+        apply_to_seated(state, kind, amount);
+    }
 }
 
 /// [`apply_power_to_player_via_legacy_surface`] for the seated player alone.
@@ -90,11 +90,9 @@ fn apply_to_seated(state: &mut CombatState, kind: PowerKind, amount: i32) {
         if let Some(pow) = state.powers.get_mut_by_id(id) {
             pow.amount = pow.amount.saturating_add(amount);
         }
-        record_player_power_row(state, kind, amount);
         return;
     }
     push_new_player_power(state, kind, amount);
-    record_player_power_row(state, kind, amount);
 }
 
 /// Log a player-side power apply that came through THIS legacy surface.
@@ -105,21 +103,6 @@ fn apply_to_seated(state: &mut CombatState, kind: PowerKind, amount: i32) {
 /// "Twig Slime used Sticky Shot" and never the Weak it applied. No applier is
 /// threaded through this surface, so the row renders C#'s applier-less phrasing
 /// ("X received N WEAK"); the move row immediately above it names the monster.
-fn record_player_power_row(state: &mut CombatState, kind: PowerKind, amount: i32) {
-    if !sts2_core::event_log::armed(state) {
-        return;
-    }
-    let receiver = sts2_core::event_log::LogCreature::Player(state.player.character);
-    sts2_core::event_log::record(
-        state,
-        sts2_core::event_log::EventLogEntry::PowerReceived {
-            applier: None,
-            receiver,
-            power: kind,
-            amount,
-        },
-    );
-}
 
 /// Apply a SIGNED `amount` of `kind` to the player via the legacy
 /// `state.player.powers` surface.
@@ -133,10 +116,10 @@ fn record_player_power_row(state: &mut CombatState, kind: PowerKind, amount: i32
 /// 0-amount power behind, so the player carried one MORE power than C#
 /// (`powers.len` cs N vs rs N+1). Bead `sts2-rs-96y80`.
 ///
-/// Co-op: lands on every player the enemy turn reaches
-/// ([`sts2_core::coop::each_player`]).
 pub(crate) fn apply_signed_power_to_player(state: &mut CombatState, kind: PowerKind, amount: i32) {
-    sts2_core::coop::each_player(state, |state| apply_signed_to_seated(state, kind, amount));
+    if !state.is_over {
+        apply_signed_to_seated(state, kind, amount);
+    }
 }
 
 /// [`apply_signed_power_to_player`] for the seated player alone.
@@ -157,14 +140,12 @@ fn apply_signed_to_seated(state: &mut CombatState, kind: PowerKind, amount: i32)
                 c.powers.retain(|u| u.0 != id);
             }
         }
-        record_player_power_row(state, kind, amount);
         return;
     }
     // Signed attr powers (Strength / Dexterity) carry no turn-end decrement,
     // so the `skip_next_tick` flag `push_new_player_power` sets for the
     // Vulnerable / Weak / Frail trio never applies to them.
     push_new_player_power(state, kind, amount);
-    record_player_power_row(state, kind, amount);
 }
 
 #[cfg(test)]

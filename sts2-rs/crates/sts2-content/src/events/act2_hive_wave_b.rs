@@ -43,14 +43,12 @@
 use crate::cards::CardRarity;
 use sts2_core::cards::{CardId, CardType};
 use sts2_core::dotnet_rng::Rng;
-use sts2_core::{
-    CardReward, EventId, EventOptionInfo, EventOutcome, EventVarSpec, RelicId, Reward, RunState,
-};
+use sts2_core::{EventId, EventOptionInfo, EventOutcome, EventVarSpec, RelicId, Reward, RunState};
 
 use super::{
-    allowed_act_2_plus, any_enchantable_deck_card, default_option_info_from_spec,
-    future_of_potions_allowed, relic_trader_allowed, slippery_bridge_allowed,
-    stone_of_all_time_allowed, EventOptionSpec, EventSpec,
+    allowed_act_2_plus, default_option_info_from_spec, future_of_potions_allowed,
+    relic_trader_allowed, slippery_bridge_allowed, stone_of_all_time_allowed, EventOptionSpec,
+    EventSpec,
 };
 
 // ── shared helpers ───────────────────────────────────────────────────
@@ -60,15 +58,6 @@ use super::{
 /// [`super::act1_overgrowth`]).
 fn lose_gold_saturating(state: &mut RunState, amount: i32) {
     state.gold = state.gold.saturating_sub(amount);
-}
-
-/// Queue a `Reward::Card(empty)` placeholder so the run-loop sees the
-/// event produced a card reward. Concrete card-pool resolution lives
-/// in the (future) reward dispatcher.
-fn queue_card_reward(state: &mut RunState) {
-    state
-        .pending_rewards
-        .push(Reward::Card(CardReward::empty()));
 }
 
 // ── RelicTrader ──────────────────────────────────────────────────────
@@ -135,6 +124,9 @@ fn relic_trader_rarity_rng(state: &RunState) -> Rng {
 /// this rolls against a COPY and feeds each peeked id back as an exclusion,
 /// which is what draining the bag would have done.
 fn relic_trader_stock(state: &RunState) -> Vec<RelicId> {
+    if let Some(stock) = &state.event_state.relic_trader_stock {
+        return stock.clone();
+    }
     let mut rewards = relic_trader_rarity_rng(state);
     let mut stock: Vec<RelicId> = Vec::with_capacity(RELIC_TRADER_TRADE_COUNT);
     for _ in 0..RELIC_TRADER_TRADE_COUNT {
@@ -149,10 +141,8 @@ fn relic_trader_stock(state: &RunState) -> Vec<RelicId> {
 
 /// Commit what [`relic_trader_stock`] previewed.
 ///
-/// All three come out of the bag even though you leave with one, because C#
-/// pulls all three in `GenerateInitialOptions` — the two you turn down are
-/// spent for the rest of the run. Every option resolves exactly one trade, so
-/// doing the pulls here leaves the bag where C# leaves it.
+/// All three come out of the bag in `GenerateInitialOptions`, before the
+/// player chooses which one to keep.
 ///
 /// `event_rng` is the stream after the owned-relic shuffle (from v0.113.0;
 /// `None` rolls on the Rewards stream).
@@ -171,14 +161,24 @@ fn relic_trader_take_stock(state: &mut RunState, mut event_rng: Option<Rng>) -> 
     stock
 }
 
+pub(super) fn reserve_relic_trader_stock(state: &mut RunState) {
+    let event_rng = (state.game_version >= sts2_core::GameVersion::V0_113_0)
+        .then(|| relic_trader_owned_and_rng(state).1);
+    state.event_state.relic_trader_stock = Some(relic_trader_take_stock(state, event_rng));
+}
+
 /// C# `RelicTrader.Trade(index)`: `RelicCmd.Remove(OwnedRelics[index])` then
 /// `RelicCmd.Obtain(NewRelics[index])`.
 fn relic_trader_trade(state: &mut RunState, slot: usize) -> EventOutcome {
-    // One derivation of the event stream serves both the owned shuffle and
-    // the v0.113.0 rarity rolls that continue it.
-    let (owned, rng) = relic_trader_owned_and_rng(state);
-    let event_rng = (state.game_version >= sts2_core::GameVersion::V0_113_0).then_some(rng);
-    let stock = relic_trader_take_stock(state, event_rng);
+    let owned = relic_trader_owned(state);
+    if state.event_state.relic_trader_stock.is_none() {
+        reserve_relic_trader_stock(state);
+    }
+    let stock = state
+        .event_state
+        .relic_trader_stock
+        .as_deref()
+        .unwrap_or_default();
     let (Some(&given), Some(&taken)) = (owned.get(slot), stock.get(slot)) else {
         // Neither can be short in a run — `relic_trader_allowed` demands 5
         // tradable relics and the bag is far from empty in Act 2 — but a
@@ -500,11 +500,24 @@ fn slippery_bridge_damage(state: &RunState) -> i32 {
 }
 
 fn slippery_bridge_options(state: &RunState, spec: &EventSpec) -> Vec<EventOptionInfo> {
-    let dmg = SLIPPERY_BRIDGE_BASE_DAMAGE + i32::from(state.event_state.page);
+    const HOLD_KEYS: &[&str] = &[
+        "SLIPPERY_BRIDGE.pages.INITIAL.options.HOLD_ON_0",
+        "SLIPPERY_BRIDGE.pages.HOLD_ON_0.options.HOLD_ON_1",
+        "SLIPPERY_BRIDGE.pages.HOLD_ON_1.options.HOLD_ON_2",
+        "SLIPPERY_BRIDGE.pages.HOLD_ON_2.options.HOLD_ON_3",
+        "SLIPPERY_BRIDGE.pages.HOLD_ON_3.options.HOLD_ON_4",
+        "SLIPPERY_BRIDGE.pages.HOLD_ON_4.options.HOLD_ON_5",
+        "SLIPPERY_BRIDGE.pages.HOLD_ON_5.options.HOLD_ON_6",
+        "SLIPPERY_BRIDGE.pages.HOLD_ON_6.options.HOLD_ON_LOOP",
+        "SLIPPERY_BRIDGE.pages.HOLD_ON_LOOP.options.HOLD_ON_LOOP",
+    ];
+    let page = usize::from(state.event_state.page);
+    let dmg = slippery_bridge_damage(state);
     default_option_info_from_spec(state, spec)
         .into_iter()
         .map(|mut info| {
             if info.option_id == "hold_on" {
+                info.loc_key = HOLD_KEYS[page.min(HOLD_KEYS.len() - 1)];
                 info.description = format!("Take {dmg} damage, reroll card.");
             }
             info
@@ -528,11 +541,29 @@ pub const SLIPPERY_BRIDGE: EventSpec = EventSpec {
 pub const SPIRALING_WHIRLPOOL_HEAL_PCT: i32 = 33;
 
 fn spiraling_whirlpool_observe(state: &mut RunState) -> EventOutcome {
-    // Python enchants a deck card with Spiral. Enchant + card-choice
-    // deferred; queue a card-reward placeholder so the run-loop sees
-    // the intent.
-    queue_card_reward(state);
-    EventOutcome::finished("Queued enchant-with-Spiral reward.")
+    use sts2_core::cards::{spiral_deck_candidate, EnchantmentId};
+    let version = state.game_version;
+    let mut candidates = state
+        .master_deck
+        .iter()
+        .enumerate()
+        .filter_map(|(index, card)| spiral_deck_candidate(card, version).then_some(index));
+    if let Some(first) = candidates.next() {
+        if state.interactive_card_transform && candidates.next().is_some() {
+            state
+                .pending_deck_enchants
+                .push(sts2_core::PendingDeckEnchant {
+                    enchantment: EnchantmentId::Spiral,
+                    amount: 1,
+                    type_restriction: None,
+                    secondary_type: None,
+                    optional: false,
+                });
+        } else {
+            state.master_deck[first].set_enchantment(EnchantmentId::Spiral, 1);
+        }
+    }
+    EventOutcome::finished("Enchant a basic Strike or Defend with Spiral.")
 }
 
 /// The Drink heal the option advertises: `SPIRALING_WHIRLPOOL_HEAL_PCT`% of
@@ -597,8 +628,12 @@ const SPIRALING_WHIRLPOOL_OPTIONS: &[EventOptionSpec] = &[
 pub const SPIRALING_WHIRLPOOL: EventSpec = EventSpec {
     id: EventId::SpiralingWhirlpool,
     python_name: "SpiralingWhirlpool",
-    // C# `deck.Any(Spiral.CanEnchant)` — base enchant filter approximation.
-    is_allowed: any_enchantable_deck_card,
+    is_allowed: |state| {
+        state
+            .master_deck
+            .iter()
+            .any(|card| sts2_core::cards::spiral_deck_candidate(card, state.game_version))
+    },
     generate_options: spiraling_whirlpool_options,
     options: SPIRALING_WHIRLPOOL_OPTIONS,
 };
@@ -995,7 +1030,7 @@ fn future_of_potions_pool(
 /// C# builds a real `CardReward` and offers it with `RewardsCmd.OfferCustom`
 /// (`TheFutureOfPotions.cs`, same in v0.111.0), so it is a card-REWARD screen
 /// — pick one or skip — not a choose-a-card select: queue it on
-/// `pending_rewards` as a pre-resolved [`CardReward::from_cards`] (which
+/// `pending_rewards` as a pre-resolved [`sts2_core::runstate::CardReward::from_cards`] (which
 /// carries the per-option upgrade flags) like Colorful Philosophers. It used
 /// to go on `pending_card_selects` and surface as a `card_select` where C#
 /// shows `card_reward` (act23 probe: Ironclad seed 1017). The slate runs the
@@ -1216,24 +1251,52 @@ fn waterlogged_bloody_ink(state: &mut RunState) -> EventOutcome {
     EventOutcome::finished("Gained 6 Max HP.")
 }
 
+fn waterlogged_enchant(state: &mut RunState, cost: i32, count: usize) -> EventOutcome {
+    use sts2_core::cards::{steady_deck_candidate, EnchantmentId};
+    lose_gold_saturating(state, cost);
+    let version = state.game_version;
+    let eligible = state
+        .master_deck
+        .iter()
+        .filter(|c| steady_deck_candidate(c, version))
+        .count();
+    if state.interactive_card_transform && eligible > count {
+        state
+            .pending_deck_enchants
+            .extend((0..count).map(|_| sts2_core::PendingDeckEnchant {
+                enchantment: EnchantmentId::Steady,
+                amount: 1,
+                type_restriction: None,
+                secondary_type: None,
+                optional: false,
+            }));
+    } else {
+        // Native returns all eligible cards when count <= the required minimum.
+        for c in state
+            .master_deck
+            .iter_mut()
+            .filter(|c| steady_deck_candidate(c, version))
+            .take(count)
+        {
+            c.enchantments.push((EnchantmentId::Steady, 1));
+        }
+    }
+    EventOutcome::finished("Paid for Steady enchantments.")
+}
+
 fn waterlogged_tentacle_quill(state: &mut RunState) -> EventOutcome {
-    lose_gold_saturating(state, WATERLOGGED_QUILL_COST);
-    queue_card_reward(state);
-    EventOutcome::finished("Paid 55g, queued enchant-1-card-with-Steady reward.")
+    waterlogged_enchant(state, WATERLOGGED_QUILL_COST, 1)
 }
 
 fn waterlogged_prickly_sponge(state: &mut RunState) -> EventOutcome {
-    let cost = waterlogged_sponge_cost(state);
-    lose_gold_saturating(state, cost);
-    queue_card_reward(state);
-    EventOutcome::finished(format!(
-        "Paid {cost}g, queued enchant-2-cards-with-Steady reward."
-    ))
+    waterlogged_enchant(state, waterlogged_sponge_cost(state), 2)
 }
 
 fn waterlogged_options(state: &RunState, _spec: &EventSpec) -> Vec<EventOptionInfo> {
     let gold = state.gold;
     let sponge_cost = waterlogged_sponge_cost(state);
+    let quill_enabled = gold >= WATERLOGGED_QUILL_COST;
+    let sponge_enabled = gold >= sponge_cost;
     vec![
         EventOptionInfo {
             option_id: "bloody_ink",
@@ -1246,29 +1309,37 @@ fn waterlogged_options(state: &RunState, _spec: &EventSpec) -> Vec<EventOptionIn
         },
         EventOptionInfo {
             option_id: "tentacle_quill",
-            loc_key: "WATERLOGGED_SCRIPTORIUM.pages.INITIAL.options.TENTACLE_QUILL",
+            loc_key: if quill_enabled {
+                "WATERLOGGED_SCRIPTORIUM.pages.INITIAL.options.TENTACLE_QUILL"
+            } else {
+                "WATERLOGGED_SCRIPTORIUM.pages.INITIAL.options.TENTACLE_QUILL_LOCKED"
+            },
             vars: Vec::new(),
             title_vars: Vec::new(),
-            label: if gold >= WATERLOGGED_QUILL_COST {
+            label: if quill_enabled {
                 "Tentacle Quill (55g)".to_string()
             } else {
                 "Tentacle Quill".to_string()
             },
             description: "Enchant 1 card with Steady.".to_string(),
-            enabled: gold >= WATERLOGGED_QUILL_COST,
+            enabled: quill_enabled,
         },
         EventOptionInfo {
             option_id: "prickly_sponge",
-            loc_key: "WATERLOGGED_SCRIPTORIUM.pages.INITIAL.options.PRICKLY_SPONGE",
+            loc_key: if sponge_enabled {
+                "WATERLOGGED_SCRIPTORIUM.pages.INITIAL.options.PRICKLY_SPONGE"
+            } else {
+                "WATERLOGGED_SCRIPTORIUM.pages.INITIAL.options.PRICKLY_SPONGE_LOCKED"
+            },
             vars: Vec::new(),
             title_vars: Vec::new(),
-            label: if gold >= sponge_cost {
+            label: if sponge_enabled {
                 format!("Prickly Sponge ({sponge_cost}g)")
             } else {
                 "Prickly Sponge".to_string()
             },
             description: "Enchant 2 cards with Steady.".to_string(),
-            enabled: gold >= sponge_cost,
+            enabled: sponge_enabled,
         },
     ]
 }
@@ -1350,73 +1421,51 @@ pub const WONGO_MYSTERY_COMBAT_COUNT: i32 = 5;
 /// The rare relic sitting on Wongo's counter — C# `FeaturedItem`,
 /// `PullNextRelicFromFront(owner, RelicRarity.Rare, r => r.IsAllowedInShops)`.
 ///
-/// Read-only, for the option that names it. [`wongo_take_featured`] commits
-/// the same pull.
-fn wongo_featured_relic(state: &RunState) -> Option<RelicId> {
-    state.peek_relic_from_grab_bag_where(
-        sts2_core::runstate::RelicRarity::Rare,
-        sts2_core::shop::is_relic_allowed_in_shops,
-        &[],
-    )
+fn wongo_featured_relic(state: &RunState) -> RelicId {
+    state.event_state.wongo_featured_relic.unwrap_or_else(|| {
+        state.peek_factory_relic_from_front(
+            sts2_core::runstate::RelicRarity::Rare,
+            sts2_core::shop::is_relic_allowed_in_shops,
+        )
+    })
 }
 
-/// Consume the featured relic from the bag, whether or not it is bought.
-///
-/// C# pulls it in `GenerateInitialOptions` — i.e. on ENTERING the event — so
-/// it leaves the relic pool even if you walk out with the Mystery Box or
-/// nothing at all, shifting every later relic pull by one. Our option list is
-/// re-derived on every observation and must stay side-effect free, so the pull
-/// is committed here instead and **every** Wongo handler calls it. Exactly one
-/// handler runs per visit, so the bag ends up in the state C# leaves it in.
-fn wongo_take_featured(state: &mut RunState) -> Option<RelicId> {
-    state.pop_relic_from_grab_bag_where(
-        sts2_core::runstate::RelicRarity::Rare,
-        sts2_core::shop::is_relic_allowed_in_shops,
-    )
+pub(super) fn reserve_wongo_featured(state: &mut RunState) {
+    if state.event_state.wongo_featured_relic.is_none() {
+        state.event_state.wongo_featured_relic = Some(state.pull_factory_relic_from_front(
+            sts2_core::runstate::RelicRarity::Rare,
+            sts2_core::shop::is_relic_allowed_in_shops,
+        ));
+    }
 }
 
 fn wongo_bargain_bin(state: &mut RunState) -> EventOutcome {
-    // The featured item is off the counter before any option resolves — see
-    // `wongo_take_featured`. It goes first, matching the C# pull order.
-    wongo_take_featured(state);
+    reserve_wongo_featured(state);
     lose_gold_saturating(state, WONGO_BARGAIN_COST);
     // C# `BuyBargainBin`: `PullNextRelicFromFront(owner, RelicRarity.Common,
     // r => r.IsAllowedInShops)` then `RelicCmd.Obtain`.
-    let relic = state.pop_relic_from_grab_bag_where(
+    let relic = state.pull_factory_relic_from_front(
         sts2_core::runstate::RelicRarity::Common,
         sts2_core::shop::is_relic_allowed_in_shops,
     );
-    match relic {
-        Some(id) => {
-            state.grant_event_relic(id);
-            EventOutcome::finished(format!("Paid {WONGO_BARGAIN_COST}g for the bargain bin."))
-        }
-        None => EventOutcome::finished(format!(
-            "Paid {WONGO_BARGAIN_COST}g — the bargain bin was empty."
-        )),
-    }
+    state.grant_event_relic(relic);
+    EventOutcome::finished(format!("Paid {WONGO_BARGAIN_COST}g for the bargain bin."))
 }
 
 fn wongo_featured(state: &mut RunState) -> EventOutcome {
     // C# `BuyFeaturedItem`: `RelicCmd.Obtain(FeaturedItem)` — the rare relic
     // pulled when the event opened, not a fresh roll.
-    let featured = wongo_take_featured(state);
+    reserve_wongo_featured(state);
+    let featured = wongo_featured_relic(state);
     lose_gold_saturating(state, WONGO_FEATURED_COST);
-    match featured {
-        Some(id) => {
-            state.grant_event_relic(id);
-            EventOutcome::finished(format!(
-                "Paid {WONGO_FEATURED_COST}g for the featured item."
-            ))
-        }
-        None => EventOutcome::finished(format!(
-            "Paid {WONGO_FEATURED_COST}g — the counter was bare."
-        )),
-    }
+    state.grant_event_relic(featured);
+    EventOutcome::finished(format!(
+        "Paid {WONGO_FEATURED_COST}g for the featured item."
+    ))
 }
 
 fn wongo_mystery(state: &mut RunState) -> EventOutcome {
-    wongo_take_featured(state);
+    reserve_wongo_featured(state);
     lose_gold_saturating(state, WONGO_MYSTERY_COST);
     // C# `BuyMysteryBox`: `RelicCmd.Obtain<WongosMysteryTicket>` — obtained
     // outright, not offered as a reward to confirm.
@@ -1445,7 +1494,7 @@ fn wongo_leave(state: &mut RunState) -> EventOutcome {
     // `rng.rewards`) is wrong here; we replicate the event-local NextItem the
     // same way `slippery_bridge_overcome` does. On a deck with no upgraded
     // cards, C#'s `NextItem` returns null and the leg no-ops.
-    wongo_take_featured(state);
+    reserve_wongo_featured(state);
     let upgraded: Vec<usize> = state
         .master_deck
         .iter()
@@ -1466,7 +1515,11 @@ fn wongo_options(state: &RunState, _spec: &EventSpec) -> Vec<EventOptionInfo> {
     vec![
         EventOptionInfo {
             option_id: "bargain_bin",
-            loc_key: "WELCOME_TO_WONGOS.pages.INITIAL.options.BARGAIN_BIN",
+            loc_key: if gold >= WONGO_BARGAIN_COST {
+                "WELCOME_TO_WONGOS.pages.INITIAL.options.BARGAIN_BIN"
+            } else {
+                "WELCOME_TO_WONGOS.pages.INITIAL.options.BARGAIN_BIN_LOCKED"
+            },
             vars: Vec::new(),
             title_vars: Vec::new(),
             label: if gold >= WONGO_BARGAIN_COST {
@@ -1479,7 +1532,11 @@ fn wongo_options(state: &RunState, _spec: &EventSpec) -> Vec<EventOptionInfo> {
         },
         EventOptionInfo {
             option_id: "featured",
-            loc_key: "WELCOME_TO_WONGOS.pages.INITIAL.options.FEATURED_ITEM",
+            loc_key: if gold >= WONGO_FEATURED_COST {
+                "WELCOME_TO_WONGOS.pages.INITIAL.options.FEATURED_ITEM"
+            } else {
+                "WELCOME_TO_WONGOS.pages.INITIAL.options.FEATURED_ITEM_LOCKED"
+            },
             vars: Vec::new(),
             title_vars: Vec::new(),
             label: if gold >= WONGO_FEATURED_COST {
@@ -1492,7 +1549,11 @@ fn wongo_options(state: &RunState, _spec: &EventSpec) -> Vec<EventOptionInfo> {
         },
         EventOptionInfo {
             option_id: "mystery",
-            loc_key: "WELCOME_TO_WONGOS.pages.INITIAL.options.MYSTERY_BOX",
+            loc_key: if gold >= WONGO_MYSTERY_COST {
+                "WELCOME_TO_WONGOS.pages.INITIAL.options.MYSTERY_BOX"
+            } else {
+                "WELCOME_TO_WONGOS.pages.INITIAL.options.MYSTERY_BOX_LOCKED"
+            },
             vars: Vec::new(),
             title_vars: Vec::new(),
             label: if gold >= WONGO_MYSTERY_COST {
@@ -1539,15 +1600,11 @@ const WELCOME_TO_WONGOS_OPTIONS: &[EventOptionSpec] = &[
             EventVarSpec::Int(WONGO_FEATURED_COST as i64),
         )],
         vars_fn: Some(|s| {
-            wongo_featured_relic(s)
-                .map(|id| {
-                    (
-                        "RandomRelic",
-                        sts2_core::EventVar::Text(format!("{}.title", id.to_python_name())),
-                    )
-                })
-                .into_iter()
-                .collect()
+            let id = wongo_featured_relic(s);
+            vec![(
+                "RandomRelic",
+                sts2_core::EventVar::Text(format!("{}.title", id.to_python_name())),
+            )]
         }),
         title_vars_fn: None,
         handler: wongo_featured,
@@ -1838,7 +1895,12 @@ mod tests {
         rs.direct_event_relic_grant = true;
         let stock = relic_trader_stock(&rs);
         assert_eq!(stock.len(), RELIC_TRADER_TRADE_COUNT);
+        let before = rs.rng.rewards.counter();
+        super::super::dispatch::begin_event_in_entered_room(&mut rs, EventId::RelicTrader);
+        assert_eq!(rs.rng.rewards.counter(), before + 3);
+        assert_eq!(relic_trader_stock(&rs), stock);
         run(&RELIC_TRADER, "trade_0", &mut rs);
+        assert_eq!(rs.rng.rewards.counter(), before + 3);
         for id in &stock[1..] {
             assert!(
                 !rs.relic_grab_bag_by_rarity.values().any(|b| b.contains(id)),
@@ -2197,29 +2259,55 @@ mod tests {
     }
 
     #[test]
-    fn waterlogged_quill_spends_and_queues_reward() {
-        let mut rs = fresh();
-        run(&WATERLOGGED_SCRIPTORIUM, "tentacle_quill", &mut rs);
-        assert_eq!(rs.gold, 500 - WATERLOGGED_QUILL_COST);
-        assert_eq!(rs.pending_rewards.len(), 1);
+    fn waterlogged_spends_before_exact_steady_choice() {
+        use sts2_core::cards::{Card, EnchantmentId};
+        for (option, count, cost) in [("tentacle_quill", 1, 55), ("prickly_sponge", 2, 99)] {
+            let mut rs = fresh();
+            rs.interactive_card_transform = true;
+            rs.master_deck = vec![Card::pod_defaults(); 3].into();
+            run(&WATERLOGGED_SCRIPTORIUM, option, &mut rs);
+            assert_eq!(rs.gold, 500 - cost);
+            assert!(rs.pending_rewards.is_empty());
+            assert_eq!(rs.pending_deck_enchants.len(), count);
+            assert!(rs
+                .pending_deck_enchants
+                .iter()
+                .all(|p| p.enchantment == EnchantmentId::Steady && p.amount == 1 && !p.optional));
+        }
     }
 
     #[test]
-    fn waterlogged_sponge_spends_and_queues_reward() {
+    fn waterlogged_sponge_takes_all_when_fewer_than_two_are_eligible() {
+        use sts2_core::cards::{Card, EnchantmentId};
         let mut rs = fresh();
+        rs.interactive_card_transform = true;
+        rs.master_deck.push(Card::pod_defaults());
         run(&WATERLOGGED_SCRIPTORIUM, "prickly_sponge", &mut rs);
-        assert_eq!(rs.gold, 500 - WATERLOGGED_SPONGE_COST);
-        assert_eq!(rs.pending_rewards.len(), 1);
+        assert_eq!(rs.gold, 401);
+        assert!(rs.pending_deck_enchants.is_empty());
+        assert!(rs.master_deck[0].has_enchantment(EnchantmentId::Steady));
     }
 
     #[test]
-    fn waterlogged_options_disable_when_gold_insufficient() {
+    fn waterlogged_options_switch_keys_at_each_gold_threshold() {
         let mut rs = fresh();
-        rs.gold = 70;
-        let opts = (WATERLOGGED_SCRIPTORIUM.generate_options)(&rs, &WATERLOGGED_SCRIPTORIUM);
-        assert!(opts[0].enabled);
-        assert!(opts[1].enabled);
-        assert!(!opts[2].enabled);
+        let sponge_cost = waterlogged_sponge_cost(&rs);
+        for (idx, cost, key) in [
+            (1, WATERLOGGED_QUILL_COST, "TENTACLE_QUILL"),
+            (2, sponge_cost, "PRICKLY_SPONGE"),
+        ] {
+            for (gold, enabled) in [(cost - 1, false), (cost, true)] {
+                rs.gold = gold;
+                let opts = waterlogged_options(&rs, &WATERLOGGED_SCRIPTORIUM);
+                let suffix = if enabled { "" } else { "_LOCKED" };
+                assert!(opts[0].enabled);
+                assert_eq!(opts[idx].enabled, enabled);
+                assert_eq!(
+                    opts[idx].loc_key,
+                    format!("WATERLOGGED_SCRIPTORIUM.pages.INITIAL.options.{key}{suffix}")
+                );
+            }
+        }
     }
 
     /// A stocked Wongo's: a rare shop-legal relic on the counter, commons in
@@ -2257,7 +2345,7 @@ mod tests {
     fn wongo_featured_buys_the_relic_the_option_named() {
         crate::cards::dispatch::ensure_installed();
         let mut rs = wongo_state();
-        let featured = wongo_featured_relic(&rs).expect("a rare on the counter");
+        let featured = wongo_featured_relic(&rs);
         run(&WELCOME_TO_WONGOS, "featured", &mut rs);
         assert_eq!(rs.gold, 300);
         assert!(rs.relics.contains(&featured), "{featured:?} bought");
@@ -2270,8 +2358,18 @@ mod tests {
         crate::cards::dispatch::ensure_installed();
         for option in ["bargain_bin", "mystery", "leave"] {
             let mut rs = wongo_state();
-            let featured = wongo_featured_relic(&rs).expect("a rare on the counter");
+            let featured = wongo_featured_relic(&rs);
+            crate::events::dispatch::begin_event_in_entered_room(&mut rs, EventId::WelcomeToWongos);
+            assert_eq!(wongo_featured_relic(&rs), featured);
+            assert!(!rs
+                .relic_grab_bag_by_rarity
+                .values()
+                .any(|b| b.contains(&featured)));
+            let remaining = rs.relic_grab_bag_by_rarity.clone();
             run(&WELCOME_TO_WONGOS, option, &mut rs);
+            if option != "bargain_bin" {
+                assert_eq!(rs.relic_grab_bag_by_rarity, remaining);
+            }
             assert!(
                 !rs.relic_grab_bag_by_rarity
                     .values()
@@ -2279,6 +2377,24 @@ mod tests {
                 "{option}: the featured relic must not go back in the bag"
             );
             assert!(!rs.relics.contains(&featured), "{option}: not bought");
+        }
+    }
+
+    #[test]
+    fn wongo_empty_stock_uses_factory_fallback_for_both_relic_purchases() {
+        for (option, cost) in [
+            ("bargain_bin", WONGO_BARGAIN_COST),
+            ("featured", WONGO_FEATURED_COST),
+        ] {
+            let mut rs = RunState::new();
+            rs.gold = 500;
+            rs.direct_event_relic_grant = true;
+            crate::events::dispatch::begin_event_in_entered_room(&mut rs, EventId::WelcomeToWongos);
+            assert_eq!(rs.event_state.wongo_featured_relic, Some(RelicId::Circlet));
+            run(&WELCOME_TO_WONGOS, option, &mut rs);
+            assert_eq!(rs.gold, 500 - cost);
+            assert_eq!(rs.relics, [RelicId::Circlet]);
+            assert!(rs.relic_rewards.is_empty());
         }
     }
 
@@ -2300,6 +2416,18 @@ mod tests {
         assert!(!opts[1].enabled, "featured (200g) disabled at 150g");
         assert!(!opts[2].enabled, "mystery (300g) disabled at 150g");
         assert!(opts[3].enabled, "leave always enabled");
+        for (index, cost, key) in [
+            (0, WONGO_BARGAIN_COST, "BARGAIN_BIN"),
+            (1, WONGO_FEATURED_COST, "FEATURED_ITEM"),
+            (2, WONGO_MYSTERY_COST, "MYSTERY_BOX"),
+        ] {
+            for (gold, enabled, suffix) in [(cost - 1, false, "_LOCKED"), (cost, true, "")] {
+                rs.gold = gold;
+                let opts = (WELCOME_TO_WONGOS.generate_options)(&rs, &WELCOME_TO_WONGOS);
+                assert_eq!(opts[index].enabled, enabled);
+                assert_eq!(opts[index].loc_key, format!("WELCOME_TO_WONGOS.pages.INITIAL.options.{key}{suffix}"));
+            }
+        }
     }
 
     #[test]
@@ -2553,18 +2681,24 @@ mod tests {
         assert_eq!(render(&rs), "Take 12 damage, reroll card.");
     }
 
-    /// Kills `spiraling_whirlpool_observe -> Default::default()` (line 191):
-    /// observe queues a card-reward placeholder AND finishes; the default
-    /// outcome would skip the reward and leave `finished` false.
     #[test]
-    fn spiraling_whirlpool_observe_queues_reward_and_finishes() {
+    fn spiraling_whirlpool_observe_queues_a_physical_enchant_choice() {
+        use sts2_core::cards::EnchantmentId;
         let mut rs = fresh();
-        let outcome = spiraling_whirlpool_observe(&mut rs);
-        assert!(outcome.finished);
+        rs.interactive_card_transform = true;
+        for id in [
+            CardId::StrikeIronclad,
+            CardId::DefendIronclad,
+            CardId::PerfectedStrike,
+        ] {
+            rs.master_deck
+                .push(crate::cards::spec_index::card_pod_from_id(id, false).unwrap());
+        }
+        assert!(spiraling_whirlpool_observe(&mut rs).finished);
+        assert!(rs.pending_rewards.is_empty());
         assert_eq!(
-            rs.pending_rewards.len(),
-            1,
-            "observe queues one card-reward placeholder"
+            rs.pending_deck_enchants[0].enchantment,
+            EnchantmentId::Spiral
         );
     }
 

@@ -30,7 +30,7 @@ pub const MAX_POTIONS: usize = 5;
 /// against an old `sts2-rl-agent` pin. It had no starter row, no card pool and
 /// no potion locks, so every match arm on it was dead code that still had to be
 /// written, and it kept being mistaken for a real character.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, sts2env_derive::CausalHash)]
 pub enum CharacterId {
     Ironclad,
     Silent,
@@ -45,7 +45,7 @@ pub enum CharacterId {
 
 /// Potion rarity bucket. Mirrors
 /// `sts2-rl-agent@01c094d:sts2_env/core/enums.py::PotionRarity` exactly.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, sts2env_derive::CausalHash)]
 pub enum PotionRarity {
     None,
     Common,
@@ -84,6 +84,7 @@ pub enum PotionTargetType {
 /// so the (eventual) parity exporter walks the same sequence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[non_exhaustive]
+#[derive(sts2env_derive::CausalHash)]
 pub enum PotionKind {
     // ── Common (20) ─────────────────────────────────────────────────
     AttackPotion,

@@ -245,5 +245,8 @@ pub fn install_default_registry() {
 
 /// Idempotent alias for [`install_default_registry`].
 pub fn ensure_installed() {
+    if crate::causal::catalog_sealed() {
+        return;
+    }
     install_default_registry();
 }

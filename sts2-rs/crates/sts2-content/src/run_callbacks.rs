@@ -64,7 +64,12 @@ pub fn ironclad_content_callbacks() -> ContentCallbacks {
         resolve_event_at: Some(crate::events::dispatch::resolve_event_at_callback),
         event_option_count: Some(crate::events::dispatch::event_option_count_callback),
         event_option_enabled: Some(crate::events::dispatch::event_option_enabled_callback),
+        event_options: Some(crate::events::dispatch::event_options_callback),
         bind_pending_event: Some(crate::events::dispatch::bind_pending_event_callback),
+        crystal_sphere_click: Some(crate::events::crystal_sphere::crystal_sphere_click_callback),
+        crystal_sphere_proceed: Some(
+            crate::events::crystal_sphere::crystal_sphere_proceed_callback,
+        ),
         // Stocked merchant inventory: fills the payload-less slots core's
         // `shop::generate_shop_inventory` rolls (price + rarity only) with
         // concrete cards/relics/potions from the run's pools, so the shop
@@ -89,6 +94,7 @@ pub fn ironclad_content_callbacks() -> ContentCallbacks {
         // `RewardsSet` order + apply gold/potion, BEFORE the card reward
         // rolls off the same cursor.
         apply_combat_gold_and_potion: Some(apply_combat_gold_and_potion),
+        roll_combat_gold_and_potion: Some(roll_combat_gold_and_potion),
         // Interactive deck-transform resolve (NewLeaf): roll the
         // replacement off the NICHE stream after the player's pick —
         // C# `NewLeaf.AfterObtained` → select → `CardCmd.TransformToRandom
@@ -578,14 +584,13 @@ fn roll_out_of_combat_potion_kind(rs: &mut RunState) -> Option<sts2_core::potion
 ///
 /// Returns whether the potion dropped: the set's `PotionReward` takes a slot
 /// in `RewardsSet`'s sort, which picks the card reward offered first.
-fn apply_combat_gold_and_potion(rs: &mut RunState, room_type: RoomType) -> bool {
-    // (1) potion-odds NextFloat + pity update; `true` ⇒ a potion drops.
+fn roll_combat_gold_and_potion(
+    rs: &mut RunState,
+    room_type: RoomType,
+) -> (Option<i32>, Option<sts2_core::potions::PotionKind>, i32) {
     let potion_drops = rs.roll_potion_reward(room_type);
-    // (2) gold NextInt, scaled by the escaped-creature GoldProportion that
-    // `exit_combat` stashed (`sts2-rs-RP15`).
     let gold_proportion = rs.last_combat_gold_proportion;
     let base_gold = rs.roll_encounter_gold(room_type, gold_proportion);
-    // (3) potion-contents off the SAME `Rewards` stream (only on a drop).
     let potion = if potion_drops {
         let character = rs.character_id;
         crate::potions::all::create_random_potions_out_of_combat(&mut rs.rng.rewards, character, 1)
@@ -594,19 +599,6 @@ fn apply_combat_gold_and_potion(rs: &mut RunState, room_type: RoomType) -> bool 
     } else {
         None
     };
-    // (4) `modify_rewards` relic bonuses (C# `RelicModel.TryModifyRewards`,
-    // applied to the combat reward set). The hook bus exists + is tested but
-    // was never wired into the LIVE combat-reward path, so AmethystAubergine's
-    // `GoldReward(15)` per Monster/Elite (`AmethystAubergine.cs:42`) was never
-    // granted — the rs-lower half of the gold class (IC:1009 elite @266:
-    // C# +15). Listeners are pure pushes (no RNG), so this consumes no
-    // `Rewards` reads and stays stream-faithful. Card/Relic bonuses from the
-    // same hook (BlackStar / LavaRock / Wongo relics, PrayerWheel / WhiteStar
-    // cards) are rolled by `RunManager::offer_combat_room_rewards`'s hook
-    // walk, in relic order and after the card reward (`RewardsSet.cs:139-146`).
-    // Only AmethystAubergine's listener runs here: dispatching the whole
-    // channel fired Wongo's / LavaRock's once-only latch without granting
-    // their relics. Bead `sts2-rs-RP16`.
     let mut hook_rewards = Vec::new();
     if let Some(aubergine) =
         sts2_core::run_effects::lookup_modify_rewards(sts2_core::RelicId::AmethystAubergine)
@@ -620,10 +612,12 @@ fn apply_combat_gold_and_potion(rs: &mut RunState, room_type: RoomType) -> bool 
             _ => None,
         })
         .sum();
-    // The headless auto-collects the set in `RewardsSet`'s sorted order
-    // (`RewardsSetIndex`: gold 1, potion 2; stable among the golds): the
-    // base gold, the fight's extra gold (Heist, Royalties) and the hook gold,
-    // then the potion.
+    (base_gold, potion, bonus_gold)
+}
+
+fn apply_combat_gold_and_potion(rs: &mut RunState, room_type: RoomType) -> bool {
+    let (base_gold, potion, bonus_gold) = roll_combat_gold_and_potion(rs, room_type);
+    let potion_drops = potion.is_some();
     if let Some(amount) = base_gold {
         rs.gain_gold(amount);
     }
@@ -632,10 +626,6 @@ fn apply_combat_gold_and_potion(rs: &mut RunState, room_type: RoomType) -> bool 
         rs.gain_gold(bonus_gold);
     }
     if let Some(kind) = potion {
-        // Reward claim: on a full belt this queues an interactive
-        // discard-to-claim swap (or counts the drop) instead of
-        // silently evaporating — C# leaves the TooFull `PotionReward`
-        // claimable on the reward screen (GH #252).
         let _ = rs.claim_potion_reward(kind);
     }
     potion_drops
@@ -644,12 +634,6 @@ fn apply_combat_gold_and_potion(rs: &mut RunState, room_type: RoomType) -> bool 
 /// Seeded encounter picker for Acts 1–3. Mirrors Python
 /// `RunManager._enter_combat` at
 /// `sts2-rl-agent@01c094d:sts2_env/run/run_manager.py:519-533`:
-///
-/// ```python
-/// setup_fn = self._rng.choice(pool)
-/// encounter_rng = Rng(self._rng.next_int(0, INT_MAX))
-/// setup_fn(self._combat, encounter_rng)
-/// ```
 ///
 /// where `self._rng = Rng(seed + RUN_MANAGER_RNG_SEED_OFFSET=9999)`.
 /// We drive both rolls off [`sts2_core::RunRngSet::run_manager`] so
@@ -963,12 +947,15 @@ fn build_combat_for_room(
     // + the summoners' free-slot search). It is stamped BEFORE combat starts:
     // a summon can happen inside entry (Whispering Earring + Void Form runs
     // the first enemy turn there).
-    Some(crate::run_bridge::enter_combat_from_roster_in_slots(
+    let mut combat = crate::run_bridge::enter_combat_from_roster_in_slots(
         rs,
         &roster,
         enc.member_slots(),
         room_type,
-    ))
+    );
+    combat.encounter_model_rng = Some(std::sync::Arc::new(enc_rng));
+    combat.gremlin_merc_encounter = enc.id == "GREMLIN_MERC_NORMAL";
+    Some(combat)
 }
 
 /// Spawn `encounter_id`'s roster off the C# `niche` stream and return each
@@ -1225,8 +1212,23 @@ pub fn new_run_manager_for_character_from_string_seed_for(
     seed: &str,
     character: CharacterId,
 ) -> RunManager {
+    new_run_manager_for_character_from_string_seed_with_ascension_for(
+        version,
+        seed,
+        character,
+        0,
+    )
+}
+
+#[must_use]
+pub fn new_run_manager_for_character_from_string_seed_with_ascension_for(
+    version: sts2_core::GameVersion,
+    seed: &str,
+    character: CharacterId,
+    ascension_level: u8,
+) -> RunManager {
     let master = version.run_seed_hash(&sts2_core::canonicalize_seed(seed));
-    new_run_manager_for_character(master as i32, character)
+    new_run_manager_for_character_with_ascension(master as i32, character, ascension_level)
         .with_game_version(version)
         .with_run_seed(master)
 }
@@ -1934,6 +1936,9 @@ mod tests {
         let mut rs = RunState::new();
         let before = rs.visited_event_ids.len();
         assert!(resolve(&mut rs, 0));
+        if rs.current_event == Some(sts2_core::events::EventId::AbyssalBaths) {
+            assert!(resolve(&mut rs, 1));
+        }
         assert!(rs.current_event.is_none());
         assert_eq!(rs.visited_event_ids.len(), before + 1);
     }
@@ -2747,54 +2752,35 @@ mod tests {
         }
     }
 
-    /// `RunManager: Clone` mutation independence (bead `sts2-rs-40ikw.1`,
-    /// P0 of the full-run-AI plan). The tier-2/3 rollout machinery and
-    /// the offline labeler clone a live, fully-wired manager and drive
-    /// the *clone* through candidate futures — so the clone must be a
-    /// deep copy: driving it forward must leave the original untouched
-    /// (hash, deck, gold, phase, RNG cursor), and the driven clone must
-    /// observably diverge (so the test can't pass vacuously on a no-op
-    /// driver).
+    /// `RunManager: Clone` mutation independence: driving a clone forward
+    /// through run actions must leave the original untouched (deck, gold,
+    /// phase, RNG cursors) while mutating the clone.
     #[test]
     fn run_manager_clone_is_independent_deep_copy() {
-        use sts2_core::full_run::{drive_full_run, FullRunConfig, RandomPolicy};
-        use sts2_core::hashing::run_hash;
-
         let original = new_run_manager_for_character(7, CharacterId::Ironclad);
-        let hash_before = run_hash(&original);
         let deck_before = original.run_state.master_deck.len();
         let gold_before = original.run_state.gold;
+        let hp_before = original.run_state.current_hp;
         let phase_before = original.phase();
-        let rng_counter_before = original.run_state.rng.up_front.counter();
+        let up_front_before = original.run_state.rng.up_front.counter();
+        let shuffle_before = original.run_state.rng.shuffle.counter();
 
         let mut clone = original.clone();
-        assert_eq!(
-            run_hash(&clone),
-            hash_before,
-            "freshly cloned manager hashes identically to the original"
-        );
+        for _ in 0..40 {
+            let actions = clone.get_available_actions();
+            let Some(action) = actions.first().cloned() else {
+                break;
+            };
+            let _ = clone.take_action(action);
+        }
 
-        // Drive the CLONE forward a bounded number of actions.
-        let mut policy = RandomPolicy::from_run_seed(7);
-        let cfg = FullRunConfig {
-            max_steps: 40,
-            ..FullRunConfig::default()
-        };
-        let _report = drive_full_run(&mut clone, &mut policy, &cfg);
-
-        // The clone must have observably diverged — otherwise the
-        // "original untouched" assertions below would be vacuous.
-        assert_ne!(
-            run_hash(&clone),
-            hash_before,
-            "driven clone diverged from the pre-drive snapshot"
-        );
-
-        // The ORIGINAL is byte-for-byte where it started.
-        assert_eq!(
-            run_hash(&original),
-            hash_before,
-            "original run_hash unchanged after driving the clone"
+        assert!(
+            clone.phase() != phase_before
+                || clone.run_state.rng.up_front.counter() != up_front_before
+                || clone.run_state.rng.shuffle.counter() != shuffle_before
+                || clone.run_state.gold != gold_before
+                || clone.run_state.current_hp != hp_before,
+            "driven clone diverged from pre-drive snapshot"
         );
         assert_eq!(
             original.run_state.master_deck.len(),
@@ -2805,11 +2791,20 @@ mod tests {
             original.run_state.gold, gold_before,
             "original gold unchanged"
         );
+        assert_eq!(
+            original.run_state.current_hp, hp_before,
+            "original HP unchanged"
+        );
         assert_eq!(original.phase(), phase_before, "original phase unchanged");
         assert_eq!(
             original.run_state.rng.up_front.counter(),
-            rng_counter_before,
+            up_front_before,
             "original up_front RNG cursor unchanged"
+        );
+        assert_eq!(
+            original.run_state.rng.shuffle.counter(),
+            shuffle_before,
+            "original shuffle RNG cursor unchanged"
         );
     }
 

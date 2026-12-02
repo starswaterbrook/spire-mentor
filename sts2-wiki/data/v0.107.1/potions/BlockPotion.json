@@ -1,8 +1,0 @@
-{
-  "class_name": "BlockPotion",
-  "title": "Block Potion",
-  "rarity": "Common",
-  "usage": "CombatOnly",
-  "target": "AnyPlayer",
-  "description": "Gain [blue]12[/blue] [gold]Block[/gold]."
-}

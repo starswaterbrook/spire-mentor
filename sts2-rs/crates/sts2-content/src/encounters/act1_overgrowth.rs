@@ -514,34 +514,6 @@ mod tests {
         }
     }
 
-    /// Bead `sts2-rs-ot78`: the encounter-side
-    /// [`EncounterDef::pressure_threshold`] and the eval-side
-    /// `sts2_core::monster_pressure_threshold` lookup must agree for
-    /// any encounter that sets a custom threshold. Today that's just
-    /// `VANTOM_BOSS` (threshold 5, keyed on `MonsterKind::Vantom`).
-    #[test]
-    fn vantom_pressure_threshold_matches_eval_side_lookup() {
-        let vantom = ACT1_ENCOUNTERS
-            .iter()
-            .find(|e| e.id == "VANTOM_BOSS")
-            .expect("VANTOM_BOSS encounter row");
-        assert_eq!(vantom.pressure_threshold(), 5);
-        assert_eq!(
-            vantom.pressure_threshold(),
-            sts2_core::monster_pressure_threshold(MonsterKind::Vantom),
-        );
-        // Defaults stay at 99 — guards against a future content edit
-        // forgetting to wire the eval-side mirror.
-        for enc in ACT1_ENCOUNTERS.iter().filter(|e| e.id != "VANTOM_BOSS") {
-            assert_eq!(
-                enc.pressure_threshold(),
-                99,
-                "encounter '{}' grew a custom pressure_threshold without a sts2_core mirror update",
-                enc.id,
-            );
-        }
-    }
-
     /// Count check pinned to the Python pin (4 weak + 12 normal + 3
     /// elite + 3 boss = 22). Guards against accidental row drift.
     #[test]

@@ -82,3 +82,42 @@ pub mod pool_order;
 
 /// The Fool's card pool seam (v0.113.0); see the module doc.
 pub mod fool_pool;
+
+pub fn continuation_definitions() -> Vec<(usize, String)> {
+    use sts2_core::continuation::{AutoplayCallback, LoopCallback};
+    let mut definitions = sts2_core::continuation::core_definitions();
+    definitions.extend([
+        AutoplayCallback::new(
+            "continuation/beat_down",
+            colorless::beat_down::beat_down_resume,
+        )
+        .definition(),
+        AutoplayCallback::new(
+            "continuation/catastrophe",
+            colorless::catastrophe::catastrophe_resume,
+        )
+        .definition(),
+        AutoplayCallback::new("continuation/eidolon", necrobinder::eidolon::eidolon_resume)
+            .definition(),
+        AutoplayCallback::new("continuation/the_fool", fool::autoplay::the_fool_resume)
+            .definition(),
+        AutoplayCallback::new("continuation/melody", fool::melody::autoplay_list_resume)
+            .definition(),
+        LoopCallback::new(
+            "continuation/hidden_daggers",
+            silent::hidden_daggers::spawn_hidden_dagger_shivs_packed,
+        )
+        .definition(),
+        LoopCallback::new(
+            "continuation/shadow_step",
+            silent::shadow_step::shadow_step_then,
+        )
+        .definition(),
+        LoopCallback::new(
+            "continuation/storm_of_steel",
+            silent::storm_of_steel::storm_of_steel_shivs,
+        )
+        .definition(),
+    ]);
+    definitions
+}

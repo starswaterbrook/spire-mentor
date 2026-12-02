@@ -36,7 +36,7 @@ pub(crate) const ASCENSION_ATTACK_SCALING: &[(MonsterKind, &str, i32, i32)] = &[
     (MonsterKind::Aeonglass, "EYE_LASERS_MOVE", 11, 12),
     // `…wb8lk.11`: v0.107.1 KillshotDamage GetValueIfAscension(DeadlyEnemies,
     // 11, 10) ⇒ A0 10 / A9 11 (was A0 11 / A9 12).
-    (MonsterKind::AssassinRubyRaider, "KILLSHOT", 10, 11),
+    (MonsterKind::AssassinRubyRaider, "KILLSHOT_MOVE", 10, 11),
     (MonsterKind::AxeRubyRaider, "BIG_SWING", 12, 13),
     (MonsterKind::AxeRubyRaider, "SWING_1", 5, 6),
     (MonsterKind::AxeRubyRaider, "SWING_2", 5, 6),
@@ -49,22 +49,22 @@ pub(crate) const ASCENSION_ATTACK_SCALING: &[(MonsterKind, &str, i32, i32)] = &[
     (MonsterKind::BowlbugRock, "HEADBUTT", 15, 16),
     (MonsterKind::BowlbugSilk, "THRASH", 4, 5),
     (MonsterKind::BruteRubyRaider, "BEAT", 7, 8),
-    (MonsterKind::BygoneEffigy, "SLASHES", 13, 15),
-    (MonsterKind::Byrdonis, "PECK", 3, 4),
-    (MonsterKind::Byrdonis, "SWOOP", 17, 19),
+    (MonsterKind::BygoneEffigy, "SLASHES_MOVE", 13, 15),
+    (MonsterKind::Byrdonis, "PECK_MOVE", 3, 4),
+    (MonsterKind::Byrdonis, "SWOOP_MOVE", 17, 19),
     (MonsterKind::CalcifiedCultist, "DARK_STRIKE", 9, 11),
-    (MonsterKind::CeremonialBeast, "CRUSH", 17, 19),
-    (MonsterKind::CeremonialBeast, "PLOW", 18, 20),
-    (MonsterKind::CeremonialBeast, "STOMP", 15, 17),
+    (MonsterKind::CeremonialBeast, "CRUSH_MOVE", 17, 19),
+    (MonsterKind::CeremonialBeast, "PLOW_MOVE", 18, 20),
+    (MonsterKind::CeremonialBeast, "STOMP_MOVE", 15, 17),
     (MonsterKind::Chomper, "CLAMP", 8, 9),
     (MonsterKind::CorpseSlug, "GLOMP", 8, 9),
     (MonsterKind::CrossbowRubyRaider, "FIRE", 14, 16),
     (MonsterKind::Crusher, "BUG_STING", 6, 7),
     (MonsterKind::Crusher, "GUARDED_STRIKE", 12, 14),
     (MonsterKind::Crusher, "THRASH", 12, 14),
-    (MonsterKind::CubexConstruct, "EXPEL_BLAST", 5, 6),
-    (MonsterKind::CubexConstruct, "REPEATER", 7, 8),
-    (MonsterKind::CubexConstruct, "REPEATER_2", 7, 8),
+    (MonsterKind::CubexConstruct, "EXPEL_MOVE", 5, 6),
+    (MonsterKind::CubexConstruct, "REPEATER_BLAST_MOVE", 7, 8),
+    (MonsterKind::CubexConstruct, "REPEATER_BLAST_MOVE_2", 7, 8),
     (MonsterKind::DampCultist, "DARK_STRIKE", 1, 3),
     (MonsterKind::DecimillipedeSegment, "BULK", 6, 7),
     (MonsterKind::DecimillipedeSegment, "CONSTRICT", 8, 9),
@@ -88,11 +88,11 @@ pub(crate) const ASCENSION_ATTACK_SCALING: &[(MonsterKind, &str, i32, i32)] = &[
     (MonsterKind::FakeMerchantMonster, "THROW_RELIC", 9, 10),
     (MonsterKind::FlailKnight, "FLAIL", 9, 10),
     (MonsterKind::FlailKnight, "RAM", 15, 17),
-    (MonsterKind::Flyconid, "FRAIL_SPORES", 8, 9),
-    (MonsterKind::Flyconid, "SMASH", 11, 12),
-    (MonsterKind::Fogmog, "HEADBUTT", 14, 16),
-    (MonsterKind::Fogmog, "SWIPE", 8, 9),
-    (MonsterKind::Fogmog, "SWIPE_RANDOM", 8, 9),
+    (MonsterKind::Flyconid, "FRAIL_SPORES_MOVE", 8, 9),
+    (MonsterKind::Flyconid, "SMASH_MOVE", 11, 12),
+    (MonsterKind::Fogmog, "HEADBUTT_MOVE", 14, 16),
+    (MonsterKind::Fogmog, "SWIPE_MOVE", 8, 9),
+    (MonsterKind::Fogmog, "SWIPE_RANDOM_MOVE", 8, 9),
     (MonsterKind::FossilStalker, "LASH", 3, 4),
     (MonsterKind::FossilStalker, "LATCH", 12, 14),
     (MonsterKind::FossilStalker, "TACKLE", 9, 11),
@@ -124,9 +124,9 @@ pub(crate) const ASCENSION_ATTACK_SCALING: &[(MonsterKind, &str, i32, i32)] = &[
     (MonsterKind::InfestedPrism, "PULSATE", 8, 10),
     (MonsterKind::InfestedPrism, "RADIATE", 11, 13),
     (MonsterKind::InfestedPrism, "WHIRLWIND", 5, 6),
-    (MonsterKind::Inklet, "JAB", 3, 4),
-    (MonsterKind::Inklet, "PIERCING_GAZE", 10, 11),
-    (MonsterKind::Inklet, "WHIRLWIND", 2, 3),
+    (MonsterKind::Inklet, "JAB_MOVE", 3, 4),
+    (MonsterKind::Inklet, "PIERCING_GAZE_MOVE", 10, 11),
+    (MonsterKind::Inklet, "WHIRLWIND_MOVE", 2, 3),
     (MonsterKind::KinPriest, "ORB_OF_FRAILTY_MOVE", 8, 9),
     (MonsterKind::KinPriest, "ORB_OF_WEAKNESS_MOVE", 8, 9),
     (MonsterKind::KnowledgeDemon, "KNOWLEDGE_OVERWHELMING", 8, 9),
@@ -136,7 +136,7 @@ pub(crate) const ASCENSION_ATTACK_SCALING: &[(MonsterKind, &str, i32, i32)] = &[
     (MonsterKind::LagavulinMatriarch, "SLASH", 19, 21),
     (MonsterKind::LagavulinMatriarch, "SLASH2", 12, 14),
     (MonsterKind::LeafSlimeM, "CLUMP_SHOT", 8, 9),
-    (MonsterKind::LeafSlimeS, "BUTT", 3, 4),
+    (MonsterKind::LeafSlimeS, "TACKLE_MOVE", 3, 4),
     (MonsterKind::LivingFog, "ADVANCED_GAS", 8, 9),
     (MonsterKind::LivingFog, "BLOAT", 5, 6),
     (MonsterKind::LivingFog, "SUPER_GAS_BLAST", 8, 9),
@@ -146,22 +146,22 @@ pub(crate) const ASCENSION_ATTACK_SCALING: &[(MonsterKind, &str, i32, i32)] = &[
     (MonsterKind::MagiKnight, "BOMB", 35, 40),
     (MonsterKind::MagiKnight, "FIRST_POWER_SHIELD", 6, 7),
     (MonsterKind::MagiKnight, "RAM", 10, 11),
-    (MonsterKind::Mawler, "CLAW", 4, 5),
-    (MonsterKind::Mawler, "RIP_AND_TEAR", 14, 16),
+    (MonsterKind::Mawler, "CLAW_MOVE", 4, 5),
+    (MonsterKind::Mawler, "RIP_AND_TEAR_MOVE", 14, 16),
     (MonsterKind::MechaKnight, "CHARGE", 25, 30),
     (MonsterKind::MechaKnight, "HEAVY_CLEAVE", 35, 40),
     (MonsterKind::MysteriousKnight, "FLAIL", 9, 10),
     (MonsterKind::MysteriousKnight, "RAM", 15, 17),
     (MonsterKind::Myte, "BITE_MOVE", 13, 15),
     (MonsterKind::Myte, "SUCK_MOVE", 4, 6),
-    (MonsterKind::Nibbit, "BUTT", 12, 13),
-    (MonsterKind::Nibbit, "SLICE", 6, 7),
+    (MonsterKind::Nibbit, "BUTT_MOVE", 12, 13),
+    (MonsterKind::Nibbit, "SLICE_MOVE", 6, 7),
     (MonsterKind::Ovicopter, "SMASH_MOVE", 16, 17),
     (MonsterKind::Ovicopter, "TENDERIZER_MOVE", 7, 8),
     (MonsterKind::OwlMagistrate, "MAGISTRATE_SCRUTINY", 16, 17),
     (MonsterKind::OwlMagistrate, "VERDICT", 33, 36),
     (MonsterKind::Parafright, "SLAM", 16, 17),
-    (MonsterKind::PhrogParasite, "LASH", 4, 5),
+    (MonsterKind::PhrogParasite, "LASH_MOVE", 4, 5),
     (MonsterKind::PunchConstruct, "FAST_PUNCH", 5, 6),
     (MonsterKind::PunchConstruct, "STRONG_PUNCH", 14, 16),
     (MonsterKind::Queen, "EXECUTION_MOVE", 15, 18),
@@ -177,8 +177,8 @@ pub(crate) const ASCENSION_ATTACK_SCALING: &[(MonsterKind, &str, i32, i32)] = &[
     (MonsterKind::ScrollOfBiting, "CHOMP", 14, 16),
     (MonsterKind::Seapunk, "SEA_KICK", 11, 13),
     (MonsterKind::SewerClam, "JET", 10, 11),
-    (MonsterKind::ShrinkerBeetle, "CHOMP", 7, 8),
-    (MonsterKind::ShrinkerBeetle, "STOMP", 13, 14),
+    (MonsterKind::ShrinkerBeetle, "CHOMP_MOVE", 7, 8),
+    (MonsterKind::ShrinkerBeetle, "STOMP_MOVE", 13, 14),
     // `…wb8lk.11`: v0.107.1 SkulkingColony removed SMASH_MOVE and added a
     // second Zoom (ZOOM_MOVE_2, same ZoomDamage). InertiaDamage/Zoom/
     // PiercingStabs values are unchanged from v0.103.2.
@@ -189,7 +189,7 @@ pub(crate) const ASCENSION_ATTACK_SCALING: &[(MonsterKind, &str, i32, i32)] = &[
     (MonsterKind::SlimedBerserker, "FURIOUS_PUMMELING_MOVE", 4, 5),
     (MonsterKind::SlimedBerserker, "SMOTHER_MOVE", 30, 33),
     (MonsterKind::SlitheringStrangler, "LASH", 12, 13),
-    (MonsterKind::SlitheringStrangler, "TWACK", 7, 8),
+    (MonsterKind::SlitheringStrangler, "THWACK", 7, 8),
     (MonsterKind::SludgeSpinner, "OIL_SPRAY", 8, 9),
     (MonsterKind::SludgeSpinner, "RAGE", 6, 7),
     (MonsterKind::SludgeSpinner, "SLAM", 11, 12),
@@ -256,18 +256,18 @@ pub(crate) const ASCENSION_ATTACK_SCALING: &[(MonsterKind, &str, i32, i32)] = &[
     (MonsterKind::Tunneler, "BITE_MOVE", 13, 15),
     (MonsterKind::TurretOperator, "UNLOAD_MOVE_1", 3, 4),
     (MonsterKind::TurretOperator, "UNLOAD_MOVE_2", 3, 4),
-    (MonsterKind::TwigSlimeM, "CLUMP_SHOT", 11, 12),
-    (MonsterKind::TwigSlimeS, "BUTT", 4, 5),
+    (MonsterKind::TwigSlimeM, "POKEY_POUNCE_MOVE", 11, 12),
+    (MonsterKind::TwigSlimeS, "TACKLE_MOVE", 4, 5),
     (MonsterKind::TwoTailedRat, "DISEASE_BITE", 6, 7),
     (MonsterKind::TwoTailedRat, "SCRATCH", 8, 9),
     // `…wb8lk.11`: v0.107.1 DismemberDamage 27→26 at A0 (decomp
     // `Vantom.cs:72 GetValueIfAscension(DeadlyEnemies, 30, 26)`).
-    (MonsterKind::Vantom, "DISMEMBER", 26, 30),
-    (MonsterKind::Vantom, "INKY_LANCE", 6, 7),
-    (MonsterKind::Vantom, "INK_BLOT", 7, 8),
-    (MonsterKind::VineShambler, "CHOMP", 16, 18),
-    (MonsterKind::VineShambler, "GRASPING_VINES", 8, 9),
-    (MonsterKind::VineShambler, "SWIPE", 6, 7),
+    (MonsterKind::Vantom, "DISMEMBER_MOVE", 26, 30),
+    (MonsterKind::Vantom, "INKY_LANCE_MOVE", 6, 7),
+    (MonsterKind::Vantom, "INK_BLOT_MOVE", 7, 8),
+    (MonsterKind::VineShambler, "CHOMP_MOVE", 16, 18),
+    (MonsterKind::VineShambler, "GRASPING_VINES_MOVE", 8, 9),
+    (MonsterKind::VineShambler, "SWIPE_MOVE", 6, 7),
     (MonsterKind::WaterfallGiant, "PRESSURE_GUN", 20, 23),
     (MonsterKind::WaterfallGiant, "PRESSURE_UP", 13, 14),
     (MonsterKind::WaterfallGiant, "RAM", 10, 11),
@@ -314,7 +314,7 @@ pub(crate) const ASCENSION_TOUGH_BLOCK_SCALING: &[(MonsterKind, &str, i32, i32)]
     (MonsterKind::MagiKnight, "PREP", 5, 9),
     // C# `Nibbit.cs:32,108` `SliceBlock => (.., 6, 5)`; secondary (head is
     // the SingleAttack), granted by `nibbit_slice_effect`.
-    (MonsterKind::Nibbit, "SLICE", 5, 6),
+    (MonsterKind::Nibbit, "SLICE_MOVE", 5, 6),
     // C# `Seapunk.cs:38,86` `BubbleBlock => (.., 8, 7)`; secondary (the head
     // intent is the Buff), granted by `seapunk_bubble_burp_effect`. The grant
     // already read the A8 pair inline but the Defend telegraph kept 7 (GH #893).
@@ -406,7 +406,7 @@ const ASCENSION_HITS_SCALING: &[(MonsterKind, &str, u8, u8)] = &[
     // `HoundsRepeat => (.., 9, 8)`, consumed by both the telegraph (`:33`
     // `MultiAttackIntent(HoundsDamage, HoundsRepeat)`) and the effect
     // (`:49` `.WithHitCount(HoundsRepeat)`).
-    (MonsterKind::TrackerRubyRaider, "HOUNDS", 8, 9),
+    (MonsterKind::TrackerRubyRaider, "HOUNDS_MOVE", 8, 9),
 ];
 
 /// One move's granted-power amount: `(kind, move_id, power, base, scaled)`.
@@ -430,21 +430,21 @@ pub(crate) const ASCENSION_BUFF_SCALING: &[BuffRow] = &[
     // that and re-telegraphs the next use.
     (MonsterKind::Aeonglass, "INCREASING_INTENSITY_MOVE", PowerKind::Strength, 3, 4),
     (MonsterKind::BowlbugNectar, "BUFF", PowerKind::Strength, 15, 16),
-    (MonsterKind::CeremonialBeast, "CRUSH", PowerKind::Strength, 3, 4),
-    (MonsterKind::CeremonialBeast, "STAMP", PowerKind::Plow, 150, 160),
+    (MonsterKind::CeremonialBeast, "CRUSH_MOVE", PowerKind::Strength, 3, 4),
+    (MonsterKind::CeremonialBeast, "STAMP_MOVE", PowerKind::Plow, 150, 160),
     (MonsterKind::Crusher, "ADAPT", PowerKind::Strength, 2, 3),
     (MonsterKind::DampCultist, "INCANTATION", PowerKind::Ritual, 5, 6),
     // `…wb8lk.11`: v0.107.1 PULSATE re-applies VitalSpark (the Tainted
     // applier), not Strength. `VitalSparkAmount => (.., 3, 2)`.
     (MonsterKind::InfestedPrism, "PULSATE", PowerKind::VitalSpark, 2, 3),
-    (MonsterKind::KinFollower, "POWER_DANCE", PowerKind::Strength, 2, 3),
+    (MonsterKind::KinFollower, "POWER_DANCE_MOVE", PowerKind::Strength, 2, 3),
     (MonsterKind::KinPriest, "RITUAL_MOVE", PowerKind::Strength, 2, 3),
     (MonsterKind::KnowledgeDemon, "PONDER", PowerKind::Strength, 2, 3),
     // NOTE: MagiKnight FIRST_POWER_SHIELD's PowerShieldBlock (5→9) is a
     // ToughEnemies BLOCK (ASCENSION_TOUGH_BLOCK_SCALING, GH #858); its
     // attack damage (6→7) is covered by the attack table.
     (MonsterKind::Myte, "SUCK_MOVE", PowerKind::Strength, 2, 3),
-    (MonsterKind::Nibbit, "HISS", PowerKind::Strength, 2, 3),
+    (MonsterKind::Nibbit, "HISS_MOVE", PowerKind::Strength, 2, 3),
     (MonsterKind::Ovicopter, "NUTRITIONAL_PASTE_MOVE", PowerKind::Strength, 3, 4),
     (MonsterKind::PhantasmalGardener, "ENLARGE", PowerKind::Strength, 2, 3),
     (MonsterKind::Rocket, "CHARGE_UP_MOVE", PowerKind::Strength, 2, 3),
@@ -944,11 +944,11 @@ mod tests {
             0,
         );
         assert!(matches!(
-            move_intent(&a0, "PECK"),
+            move_intent(&a0, "PECK_MOVE"),
             Intent::MultiAttack { damage: 3, hits: 3 }
         ));
         assert!(matches!(
-            move_intent(&a0, "SWOOP"),
+            move_intent(&a0, "SWOOP_MOVE"),
             Intent::Attack { damage: 17 }
         ));
 
@@ -960,13 +960,13 @@ mod tests {
         );
         assert!(
             matches!(
-                move_intent(&a9, "PECK"),
+                move_intent(&a9, "PECK_MOVE"),
                 Intent::MultiAttack { damage: 4, hits: 3 }
             ),
             "PECK must scale per-hit 3->4 and keep hits=3 at A9"
         );
         assert!(matches!(
-            move_intent(&a9, "SWOOP"),
+            move_intent(&a9, "SWOOP_MOVE"),
             Intent::Attack { damage: 19 }
         ));
     }
@@ -1782,7 +1782,7 @@ mod tests {
             9,
             &[Tough::Block("FIRST_POWER_SHIELD"), Tough::Block("PREP")],
         ),
-        ("Nibbit", "SliceBlock", 5, 6, &[Tough::Effect("SLICE")]),
+        ("Nibbit", "SliceBlock", 5, 6, &[Tough::Effect("SLICE_MOVE")]),
         (
             "PhantasmalGardener",
             "SkittishAmount",

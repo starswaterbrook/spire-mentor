@@ -332,6 +332,154 @@ impl CrystalSphereMinigame {
     pub fn is_hidden(&self, x: i32, y: i32) -> bool {
         self.hidden[x as usize][y as usize]
     }
+
+    #[must_use]
+    pub fn into_active(self, rng: Rng) -> sts2_core::events::ActiveCrystalSphere {
+        sts2_core::events::ActiveCrystalSphere {
+            hidden: self.hidden,
+            item_at: self.item_at,
+            items: self
+                .items
+                .into_iter()
+                .map(|item| sts2_core::events::CrystalSphereItem {
+                    kind: item.kind.to_core(),
+                    position: item.position,
+                    subscriptions: item.subscriptions,
+                })
+                .collect(),
+            revealed: self
+                .revealed
+                .into_iter()
+                .map(CrystalSphereItemKind::to_core)
+                .collect(),
+            divinations: self.divinations,
+            tool: match self.tool {
+                CrystalSphereTool::Small => sts2_core::events::CrystalSphereTool::Small,
+                CrystalSphereTool::Big => sts2_core::events::CrystalSphereTool::Big,
+            },
+            placed_all_items: self.placed_all_items,
+            rng,
+            prepared_rewards: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn from_active(active: &sts2_core::events::ActiveCrystalSphere) -> (Self, Rng) {
+        (
+            Self {
+                hidden: active.hidden,
+                item_at: active.item_at,
+                items: active
+                    .items
+                    .iter()
+                    .map(|item| CrystalSphereItem {
+                        kind: CrystalSphereItemKind::from_core(item.kind),
+                        position: item.position,
+                        subscriptions: item.subscriptions,
+                    })
+                    .collect(),
+                revealed: active
+                    .revealed
+                    .iter()
+                    .copied()
+                    .map(CrystalSphereItemKind::from_core)
+                    .collect(),
+                divinations: active.divinations,
+                tool: match active.tool {
+                    sts2_core::events::CrystalSphereTool::Small => CrystalSphereTool::Small,
+                    sts2_core::events::CrystalSphereTool::Big => CrystalSphereTool::Big,
+                },
+                placed_all_items: active.placed_all_items,
+            },
+            active.rng.clone(),
+        )
+    }
+}
+
+impl CrystalSphereItemKind {
+    #[must_use]
+    pub const fn to_core(self) -> sts2_core::events::CrystalSphereItemKind {
+        use sts2_core::card_rewards::RewardRarity;
+        match self {
+            Self::Relic => sts2_core::events::CrystalSphereItemKind::Relic,
+            Self::Potion(r) => sts2_core::events::CrystalSphereItemKind::Potion(r),
+            Self::CardReward(r) => sts2_core::events::CrystalSphereItemKind::CardReward(match r {
+                CardRarity::Common => RewardRarity::Common,
+                CardRarity::Uncommon => RewardRarity::Uncommon,
+                _ => RewardRarity::Rare,
+            }),
+            Self::Curse => sts2_core::events::CrystalSphereItemKind::Curse,
+            Self::Gold { big } => sts2_core::events::CrystalSphereItemKind::Gold { big },
+        }
+    }
+
+    #[must_use]
+    pub const fn from_core(kind: sts2_core::events::CrystalSphereItemKind) -> Self {
+        use sts2_core::card_rewards::RewardRarity;
+        match kind {
+            sts2_core::events::CrystalSphereItemKind::Relic => Self::Relic,
+            sts2_core::events::CrystalSphereItemKind::Potion(r) => Self::Potion(r),
+            sts2_core::events::CrystalSphereItemKind::CardReward(r) => Self::CardReward(match r {
+                RewardRarity::Common => CardRarity::Common,
+                RewardRarity::Uncommon => CardRarity::Uncommon,
+                RewardRarity::Rare => CardRarity::Rare,
+            }),
+            sts2_core::events::CrystalSphereItemKind::Curse => Self::Curse,
+            sts2_core::events::CrystalSphereItemKind::Gold { big } => Self::Gold { big },
+        }
+    }
+}
+
+pub fn start_interactive(state: &mut RunState, mut rng: Rng, divinations: u32) {
+    let mut game = CrystalSphereMinigame::new(&mut rng, divinations);
+    game.set_tool(CrystalSphereTool::Big);
+    state.active_crystal_sphere = Some(game.into_active(rng));
+}
+
+pub fn crystal_sphere_click_callback(
+    state: &mut RunState,
+    tool: sts2_core::events::CrystalSphereTool,
+    x: u8,
+    y: u8,
+) -> bool {
+    let Some(active) = state.active_crystal_sphere.as_ref() else {
+        return false;
+    };
+    if active.divinations == 0 || !active.would_clear_any(tool, x, y) {
+        return false;
+    }
+    let (mut game, mut rng) = CrystalSphereMinigame::from_active(active);
+    game.set_tool(match tool {
+        sts2_core::events::CrystalSphereTool::Small => CrystalSphereTool::Small,
+        sts2_core::events::CrystalSphereTool::Big => CrystalSphereTool::Big,
+    });
+    let newly = game.cell_clicked(i32::from(x), i32::from(y));
+    for kind in newly {
+        if kind == CrystalSphereItemKind::Curse {
+            add_curse_to_deck(state, CardId::Doubt);
+        }
+    }
+    let prepared_rewards = if game.is_finished() {
+        prepare_rewards(state, &mut rng, game.revealed())
+    } else {
+        Vec::new()
+    };
+    let mut active = game.into_active(rng);
+    active.prepared_rewards = prepared_rewards;
+    state.active_crystal_sphere = Some(active);
+    true
+}
+
+pub fn crystal_sphere_proceed_callback(state: &mut RunState) -> bool {
+    let Some(active) = state.active_crystal_sphere.as_ref() else {
+        return false;
+    };
+    if active.divinations != 0 {
+        return false;
+    }
+    let active = state.active_crystal_sphere.take().expect("checked Some");
+    select_rewards(state, active.prepared_rewards);
+    true
 }
 
 /// `GetHorizontalCells`: x-1 then x+1, in bounds.
@@ -450,6 +598,16 @@ fn rewards_set_order(keys: &[u8]) -> Vec<usize> {
 ///    selects in that order: gold, potions, relic, then each card reward as
 ///    a decision.
 fn offer_rewards(state: &mut RunState, rng: &mut Rng, revealed: &[CrystalSphereItemKind]) {
+    let rewards = prepare_rewards(state, rng, revealed);
+    select_rewards(state, rewards);
+}
+
+fn prepare_rewards(
+    state: &mut RunState,
+    rng: &mut Rng,
+    revealed: &[CrystalSphereItemKind],
+) -> Vec<sts2_core::Reward> {
+    use sts2_core::{CardReward, PotionReward, RelicReward, Reward};
     use CrystalSphereItemKind as K;
     let character = state.character_id;
     let mut rewards: Vec<(SphereReward, Option<CardRarity>)> = Vec::new();
@@ -499,22 +657,33 @@ fn offer_rewards(state: &mut RunState, rng: &mut Rng, revealed: &[CrystalSphereI
         .into_iter()
         .map(|(reward, _)| Some(reward))
         .collect();
-    for i in rewards_set_order(&keys) {
-        let Some(reward) = slots[i].take() else {
-            continue;
-        };
-        match reward {
-            SphereReward::Gold(amount) => state.gain_gold(amount),
-            SphereReward::Potion(Some(kind)) => {
-                let _ = state.claim_potion_reward(kind);
+    rewards_set_order(&keys)
+        .into_iter()
+        .filter_map(|i| match slots[i].take()? {
+            SphereReward::Gold(amount) => Some(Reward::Gold { amount }),
+            SphereReward::Potion(Some(kind)) => Some(Reward::Potion(PotionReward::with_kind(kind))),
+            SphereReward::Relic(Some(id)) => Some(Reward::Relic(RelicReward::new(id))),
+            SphereReward::Cards(cards) if !cards.is_empty() => {
+                Some(Reward::Card(CardReward::from_cards(&cards)))
             }
-            SphereReward::Relic(Some(id)) => state.obtain_relic(id),
-            // An empty slate would read as an unrolled sentinel to the drain;
-            // the owner's pool always has cards of each rarity.
-            SphereReward::Cards(cards) if !cards.is_empty() => state.pending_rewards.push(
-                sts2_core::Reward::Card(sts2_core::CardReward::from_cards(&cards)),
-            ),
-            SphereReward::Cards(_) | SphereReward::Potion(None) | SphereReward::Relic(None) => {}
+            _ => None,
+        })
+        .collect()
+}
+
+fn select_rewards(state: &mut RunState, rewards: Vec<sts2_core::Reward>) {
+    use sts2_core::Reward;
+    for reward in rewards {
+        match reward {
+            Reward::Gold { amount } => state.gain_gold(amount),
+            Reward::Potion(potion) => {
+                if let Some(kind) = potion.potion_kind {
+                    let _ = state.claim_potion_reward(kind);
+                }
+            }
+            Reward::Relic(relic) => state.obtain_relic(relic.relic_id),
+            Reward::Card(_) => state.pending_rewards.push(reward),
+            _ => unreachable!("only prepared Crystal Sphere rewards can be selected"),
         }
     }
 }
@@ -675,6 +844,36 @@ mod tests {
             assert!(game.is_finished());
             assert!(!game.revealed().contains(&CrystalSphereItemKind::Relic));
         }
+    }
+
+    #[test]
+    fn final_divination_prepares_gold_before_proceed_claims_it() {
+        let start_rng = rng(99);
+        let mut state = RunState::new();
+        state.gold = 0;
+        let mut game = CrystalSphereMinigame::new(&mut start_rng.clone(), 1);
+        game.revealed = vec![CrystalSphereItemKind::Gold { big: false }];
+        game.item_at = [[None; GRID_SIZE as usize]; GRID_SIZE as usize];
+        state.active_crystal_sphere = Some(game.into_active(start_rng.clone()));
+        assert!(crystal_sphere_click_callback(
+            &mut state,
+            sts2_core::events::CrystalSphereTool::Small,
+            5,
+            5,
+        ));
+        let finished = state.active_crystal_sphere.as_ref().unwrap();
+        let mut expected_rng = start_rng;
+        assert_eq!(expected_rng.next_int_exclusive(10, 11), 10);
+        assert_eq!(finished.rng, expected_rng);
+        assert_eq!(
+            finished.prepared_rewards,
+            vec![sts2_core::Reward::Gold { amount: 10 }]
+        );
+        assert_eq!(state.gold, 0);
+        assert!(crystal_sphere_proceed_callback(&mut state));
+        assert_eq!(state.gold, 10);
+        assert!(!crystal_sphere_proceed_callback(&mut state));
+        assert_eq!(state.gold, 10);
     }
 
     /// Rewards: `ToReward` rolls each potion in reveal order, `Populate`

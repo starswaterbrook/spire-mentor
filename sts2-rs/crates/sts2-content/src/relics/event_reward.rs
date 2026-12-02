@@ -1712,10 +1712,13 @@ fn listener_fresnel_lens_card_reward(rs: &mut RunState, cards: &mut Vec<Card>) -
 /// without this gate FresnelLens also stamped Nimble on added curses.
 fn nimble_can_enchant(card: &Card, version: sts2_core::GameVersion) -> bool {
     card.enchantments.is_empty()
-        && crate::names::find_deck_card_spec(&crate::names::deck_card_spec_pool(), card.card_id)
-            .is_some_and(|spec| {
-                crate::enchantments::can_enchant_card(&spec, card, EnchantmentId::Nimble, version)
-            })
+        && crate::cards::spec_index::find_deck_card_spec(
+            &crate::cards::spec_index::deck_card_spec_pool(),
+            card.card_id,
+        )
+        .is_some_and(|spec| {
+            crate::enchantments::can_enchant_card(&spec, card, EnchantmentId::Nimble, version)
+        })
 }
 
 /// `FresnelLens::modify_card_being_added_to_deck` — the added card
@@ -2248,13 +2251,6 @@ fn listener_sword_of_stone_run(rs: &mut RunState, ctx: &CombatVictoryRunCtx) -> 
 /// `sts2-rl-agent@01c094d:sts2_env/relics/shop_event.py::WarHammer`
 /// (`CARDS=4`):
 ///
-/// ```python
-/// def after_combat_victory(self, owner, combat):
-///     if not combat.is_elite:
-///         return
-///     owner.upgrade_random_cards(None, self.CARDS, rng=...niche)
-/// ```
-///
 /// Runs on the run-side `after_combat_victory` channel because the
 /// upgrade target is `RunState.master_deck`. The channel fires from
 /// `RunManager::exit_combat_and_transition` after a won combat
@@ -2319,12 +2315,6 @@ fn listener_fragrant_mushroom(rs: &mut RunState) -> EffectResult {
 /// `BingBong::on_card_added_to_deck` — clone-and-re-add the card
 /// just appended to the master deck. Mirrors Python
 /// `sts2-rl-agent@01c094d:sts2_env/relics/shop_event.py::BingBong`:
-///
-/// ```python
-/// def on_card_added_to_deck(self, owner, card, source=None):
-///     if source is None:
-///         owner.add_card_instance_to_deck(owner.clone_card_for_deck(card), source=self)
-/// ```
 ///
 /// The re-entry guard: Python passes `source=self` on the clone-add,
 /// which keeps the next dispatch from re-cloning. The Rust port
@@ -2427,13 +2417,6 @@ fn listener_pollinous_core_before_hand_draw(state: &mut CombatState) -> EffectRe
 
 /// `PollinousCore::modify_hand_draw` — when the per-turn counter
 /// equals `TURNS`, return `current_draw + EXTRA_CARDS`. Python pin:
-///
-/// ```python
-/// def modify_hand_draw(self, owner, draw, combat):
-///     if self._turns_seen == self.TURNS:
-///         return draw + self.EXTRA_CARDS
-///     return draw
-/// ```
 fn listener_pollinous_core_modify_hand_draw(state: &CombatState, current_draw: i32) -> i32 {
     let Some(relic) = state
         .relics

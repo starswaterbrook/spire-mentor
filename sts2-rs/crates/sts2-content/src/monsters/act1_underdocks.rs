@@ -208,7 +208,7 @@ fn skittish_after_damage(
     let card_sourced = match dealer {
         CreatureRef::Player => true,
         CreatureRef::Enemy(uid) => state.player.pet_uid == Some(uid),
-        CreatureRef::Ally(_) | CreatureRef::Nobody => false,
+        CreatureRef::Nobody => false,
     };
     if !card_sourced {
         return sts2_core::card_effects::EffectResult::NotImplemented;
@@ -864,11 +864,6 @@ pub(crate) fn build_fat_gremlin_ai() -> MonsterAi {
 /// this leg fires in a pure-sim combat — it previously only ever ran when a
 /// reconstructed mirror state happened to carry a non-zero counter (GH #368.4).
 ///
-/// `GremlinMercNormal.MarkGoldStolen()` (which feeds
-/// `CalculateGoldProportion`, mirrored by
-/// `crate::run_bridge::gremlin_merc_gold_proportion`) is likewise not wired —
-/// the engine has no per-encounter mutable model to set the flag on.
-///
 /// Registered into [`sts2_core::enemy_death_effects`] (keyed by
 /// `PowerKind::Surprise`) via [`crate::cards::dispatch::install_default_registry`].
 pub fn surprise_after_death_spawn(state: &mut CombatState, owner: sts2_core::CreatureUid) {
@@ -1002,6 +997,7 @@ fn transfer_thievery_gold_as_heist(
     for amount in stolen {
         // C# `PowerCmd.Apply` early-returns on `amount == 0m` (PowerCmd.cs:103).
         if amount > 0 {
+            state.gremlin_merc_gold_stolen = true;
             sts2_core::card_effects::apply_power_to_creature(
                 state,
                 fat_gremlin,
@@ -1070,11 +1066,11 @@ fn haunted_ship_haunt_effect(state: &mut CombatState, _owner: sts2_core::Creatur
     use sts2_core::card_effects::PileKind;
     apply_power_to_player_via_legacy_surface(state, PowerKind::Weak, 3);
     // Co-op: every player the move targets gets these cards.
-    sts2_core::coop::each_player(state, |state| {
+    if !state.is_over {
         for _ in 0..5 {
             let _ = super::super::cards::status::spawn_dazed(state, PileKind::Discard);
         }
-    });
+    }
 }
 
 /// `HauntedShip` (v0.107.1) — HAUNT (initial) → SWIPE → STOMP → SWIPE → …
@@ -1133,8 +1129,7 @@ pub fn create_haunted_ship_ai() -> MonsterAi {
 /// `../sts2-wiki/decompiled/v0.103.2/MegaCrit.Sts2.Core.Models.Monsters/GasBomb.cs`).
 /// Bead `sts2-rs-f99e7`.
 ///
-/// LivingFog summons up to five per combat, so each is a clone of a
-/// per-thread prototype (`proto_ai`).
+/// Each summon clones a per-thread prototype (`proto_ai`).
 pub fn create_gas_bomb_ai() -> MonsterAi {
     thread_local! {
         static PROTO: ProtoAis<1> = const { proto_ais() };
@@ -1169,8 +1164,7 @@ fn living_fog_advanced_gas_effect(state: &mut CombatState, _owner: sts2_core::Cr
 /// Encounter slots available to LivingFog's spawns.
 ///
 /// `LivingFogNormal.Slots = ["bomb1".."bomb5", "livingFog"]` — five bomb
-/// slots, and they are never recycled, so it is five bombs per COMBAT rather
-/// than five at a time.
+/// slots. A player kill frees a slot; a self-explosion retains it.
 ///
 /// This is the documented exception to the shared slot model (GH #552), which
 /// treats a corpse's slot as free. `GetNextSlot` tests
@@ -1206,9 +1200,8 @@ const LIVING_FOG_BOMB_SLOTS: usize = 5;
 /// runs this effect_fn BEFORE the hit for LivingFog's BLOAT, so the bomb is
 /// already present for the hit's reactions (NecroMastery AoE).
 fn living_fog_bloat_effect(state: &mut CombatState, owner: sts2_core::CreatureUid) {
-    // `GetNextSlot` returning "" makes `BloatMove` skip the spawn entirely
-    // (`LivingFog.cs:91-97`). Counts the dead, per the slot-retention note on
-    // `LIVING_FOG_BOMB_SLOTS`.
+    // GetNextSlot consults the native Enemies list, not Rust's stable slots.
+    // A bomb killed by a player action can be replaced (RLL7000107).
     let bombs_placed = state
         .enemy_uids
         .iter()
@@ -1217,8 +1210,11 @@ fn living_fog_bloat_effect(state: &mut CombatState, owner: sts2_core::CreatureUi
                 .creatures
                 .iter()
                 .find(|c| c.id == u.0)
-                .and_then(|c| c.species)
-                == Some(sts2_core::MonsterKind::GasBomb)
+                .is_some_and(|c| {
+                    c.species == Some(sts2_core::MonsterKind::GasBomb)
+                        && (c.current_hp > 0
+                            || c.ai.as_ref().is_some_and(|ai| ai.move_history().iter().any(|&m| m == "EXPLODE")))
+                })
         })
         .count();
     if bombs_placed >= LIVING_FOG_BOMB_SLOTS {
@@ -2013,7 +2009,7 @@ fn waterfall_giant_siphon_effect(state: &mut CombatState, owner: sts2_core::Crea
         10,
     );
     // `SiphonHeal * Players.Count` (WaterfallGiant.cs:267).
-    state.creature_heal(owner, heal * sts2_core::coop::player_count(state));
+    state.creature_heal(owner, heal);
     sts2_core::card_effects::apply_power_to_creature(state, owner, PowerKind::SteamEruption, 3);
 }
 
@@ -2436,10 +2432,10 @@ fn soul_fysh_beckon_effect(state: &mut CombatState, _owner: sts2_core::CreatureU
     // C# for the rest of the combat, so the next reshuffle dealt a different
     // hand. Found by the Underdocks encounter sweep (GH #544).
     // Co-op: every player the move targets gets these cards.
-    sts2_core::coop::each_player(state, |state| {
+    if !state.is_over {
         crate::cards::status::spawn_beckon_into_draw_at_random(state);
         crate::cards::status::spawn_beckon(state, sts2_core::card_effects::PileKind::Discard);
-    });
+    }
 }
 
 /// SoulFysh GAZE_MOVE status leg: add 1 Beckon status card to Discard
@@ -2447,9 +2443,9 @@ fn soul_fysh_beckon_effect(state: &mut CombatState, _owner: sts2_core::CreatureU
 /// `StatusIntent(GazeMoveAmount=1)` → one Beckon to the Discard pile.
 fn soul_fysh_gaze_effect(state: &mut CombatState, _owner: sts2_core::CreatureUid) {
     // Co-op: every player the move targets gets these cards.
-    sts2_core::coop::each_player(state, |state| {
+    if !state.is_over {
         crate::cards::status::spawn_beckon(state, sts2_core::card_effects::PileKind::Discard);
-    });
+    }
 }
 
 /// SoulFysh FADE_MOVE: become intangible — Intangible(2) to self. Mirrors
@@ -4173,15 +4169,20 @@ mod tests {
         }
 
         // Sixth bloat: `GetNextSlot` returns "" and `BloatMove` skips the
-        // spawn (LivingFog.cs:91-97). Slots are never recycled — C# only drops
-        // creatures from `_enemies` at combat teardown — so killing a bomb
-        // would not buy another one either.
+        // spawn (LivingFog.cs:91-97) while all five slots are occupied.
         living_fog_bloat_effect(&mut state, owner);
         assert_eq!(
             state.enemy_uids.len(),
             LIVING_FOG_BOMB_SLOTS + 1,
             "the 6th bloat finds no free slot and spawns nothing"
         );
+        let first_bomb = state.enemy_uids[0];
+        let bomb = sts2_core::creature_by_id_mut(&mut state.creatures, first_bomb.0).unwrap();
+        bomb.current_hp = 0;
+        let counter = state.run_rng.niche.counter();
+        living_fog_bloat_effect(&mut state, owner);
+        assert_eq!(state.enemy_uids.len(), LIVING_FOG_BOMB_SLOTS + 2);
+        assert_eq!(state.run_rng.niche.counter(), counter + 1);
     }
 
     #[test]

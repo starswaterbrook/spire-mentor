@@ -40,7 +40,7 @@ use crate::{CardUid, CombatState, CreatureUid, PowerKind, Side};
 pub const IMPALED_HITS: i32 = 3;
 
 /// C# `ArrowStatus`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, sts2env_derive::CausalHash)]
 pub enum ArrowStatus {
     /// In the quiver, ready to shoot (`IsAvailable`).
     Retrieved,
@@ -51,7 +51,7 @@ pub enum ArrowStatus {
 }
 
 /// C# `ArrowSlot`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, sts2env_derive::CausalHash)]
 pub struct ArrowSlot {
     pub status: ArrowStatus,
     pub destroy_after_impaled: bool,
@@ -66,7 +66,7 @@ impl ArrowSlot {
 
 /// Per-turn melody tallies, valid while `stamp` equals the live
 /// `(round, side)`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, sts2env_derive::CausalHash)]
 pub struct MelodyTurn {
     /// `(round, side == Player)` the tallies belong to; `None` = empty.
     pub stamp: Option<(u16, bool)>,
@@ -82,7 +82,7 @@ pub struct MelodyTurn {
 }
 
 /// The Fool mechanics' combat state (see the module docs).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, sts2env_derive::CausalHash)]
 pub struct FoolState {
     /// `PlayerCombatState.Arrows`, in gain order.
     pub arrows: SmallVec<[ArrowSlot; 4]>,

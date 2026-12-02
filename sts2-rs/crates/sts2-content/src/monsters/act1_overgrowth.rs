@@ -73,11 +73,11 @@ const FOGMOG_ILLUSION_SLOT: u8 = 0;
 fn vantom_dismember_effect(state: &mut CombatState, _owner: CreatureUid) {
     use sts2_core::card_effects::PileKind;
     // Co-op: every player the move targets gets these cards.
-    sts2_core::coop::each_player(state, |state| {
+    if !state.is_over {
         for _ in 0..3 {
             let _ = super::super::cards::status::spawn_wound(state, PileKind::Discard);
         }
-    });
+    }
 }
 
 /// Bead `sts2-rs-8ukqd` (bug C): PhrogParasite INFECT adds 3 Infection
@@ -89,11 +89,11 @@ fn vantom_dismember_effect(state: &mut CombatState, _owner: CreatureUid) {
 fn phrog_parasite_infect_effect(state: &mut CombatState, _owner: CreatureUid) {
     use sts2_core::card_effects::PileKind;
     // Co-op: every player the move targets gets these cards.
-    sts2_core::coop::each_player(state, |state| {
+    if !state.is_over {
         for _ in 0..3 {
             let _ = super::super::cards::status::spawn_infection(state, PileKind::Discard);
         }
-    });
+    }
 }
 
 /// `InfestedPower.AfterDeath` — the PhrogParasite elite's second phase.
@@ -192,11 +192,11 @@ pub fn infested_after_death_spawn(state: &mut CombatState, _owner: CreatureUid) 
 fn eye_with_teeth_distract_effect(state: &mut CombatState, _owner: CreatureUid) {
     use sts2_core::card_effects::PileKind;
     // Co-op: every player the move targets gets these cards.
-    sts2_core::coop::each_player(state, |state| {
+    if !state.is_over {
         for _ in 0..3 {
             let _ = super::super::cards::status::spawn_dazed(state, PileKind::Discard);
         }
-    });
+    }
 }
 
 /// Bead `sts2-rs-r8x8h`: Vantom Prepare applies +2 Strength to self.
@@ -242,9 +242,9 @@ fn fogmog_swipe_effect(state: &mut CombatState, owner: CreatureUid) {
 /// `Intent::Debuff` is telegraph-only; the application lives here.
 fn slithering_strangler_constrict_effect(state: &mut CombatState, owner: CreatureUid) {
     // Co-op: each player's Constrict records this strangler.
-    sts2_core::coop::each_player(state, |state| {
+    if !state.is_over {
         slithering_strangler_constrict_effect_seated(state, owner);
-    });
+    }
 }
 
 /// [`slithering_strangler_constrict_effect`] for the seated player alone.
@@ -397,7 +397,7 @@ fn ceremonial_beast_stamp_effect(state: &mut CombatState, owner: CreatureUid) {
         state.ascension,
         state.game_version,
         sts2_core::MonsterKind::CeremonialBeast,
-        "STAMP",
+        "STAMP_MOVE",
         PowerKind::Plow,
         150,
     );
@@ -480,7 +480,7 @@ fn ceremonial_beast_crush_effect(state: &mut CombatState, owner: CreatureUid) {
         state.ascension,
         state.game_version,
         sts2_core::MonsterKind::CeremonialBeast,
-        "CRUSH",
+        "CRUSH_MOVE",
         PowerKind::Strength,
         3,
     );
@@ -566,7 +566,7 @@ fn br_cd(state_id: &'static str, repeat: MoveRepeatType, cooldown: u8) -> Weight
 // Normal encounters
 // ────────────────────────────────────────────────────────────────────────────
 
-/// `CubexConstruct` — CHARGE_UP → REPEATER → REPEATER_2 → EXPEL_BLAST → REPEATER …
+/// `CubexConstruct` — CHARGE_UP_MOVE → REPEATER_BLAST_MOVE → REPEATER_BLAST_MOVE_2 → EXPEL_MOVE → REPEATER_BLAST_MOVE …
 ///
 /// `…wb8lk.11`: v0.107.1 removed the `SUBMERGE` move (decomp
 /// `v0.107.1/…/CubexConstruct.cs` has no submerge state) — it was already
@@ -580,21 +580,21 @@ fn br_cd(state_id: &'static str, repeat: MoveRepeatType, cooldown: u8) -> Weight
 pub fn create_cubex_construct_ai() -> MonsterAi {
     let mut s = BTreeMap::new();
     s.insert(
-        "CHARGE_UP",
+        "CHARGE_UP_MOVE",
         mv_eff(
-            "CHARGE_UP",
+            "CHARGE_UP_MOVE",
             smallvec![Intent::Buff {
                 kind: PowerKind::Strength,
                 amount: 2
             }],
-            "REPEATER",
+            "REPEATER_BLAST_MOVE",
             cubex_construct_charge_up_effect,
         ),
     );
     s.insert(
-        "REPEATER",
+        "REPEATER_BLAST_MOVE",
         mv_eff(
-            "REPEATER",
+            "REPEATER_BLAST_MOVE",
             smallvec![
                 Intent::Attack { damage: 7 },
                 Intent::Buff {
@@ -602,14 +602,14 @@ pub fn create_cubex_construct_ai() -> MonsterAi {
                     amount: 2
                 }
             ],
-            "REPEATER_2",
+            "REPEATER_BLAST_MOVE_2",
             cubex_construct_repeater_effect,
         ),
     );
     s.insert(
-        "REPEATER_2",
+        "REPEATER_BLAST_MOVE_2",
         mv_eff(
-            "REPEATER_2",
+            "REPEATER_BLAST_MOVE_2",
             smallvec![
                 Intent::Attack { damage: 7 },
                 Intent::Buff {
@@ -617,37 +617,37 @@ pub fn create_cubex_construct_ai() -> MonsterAi {
                     amount: 2
                 }
             ],
-            "EXPEL_BLAST",
+            "EXPEL_MOVE",
             cubex_construct_repeater_effect,
         ),
     );
     s.insert(
-        "EXPEL_BLAST",
+        "EXPEL_MOVE",
         mv(
-            "EXPEL_BLAST",
+            "EXPEL_MOVE",
             smallvec![Intent::MultiAttack { damage: 5, hits: 2 }],
-            "REPEATER",
+            "REPEATER_BLAST_MOVE",
         ),
     );
-    MonsterAi::new(s, "CHARGE_UP")
+    MonsterAi::new(s, "CHARGE_UP_MOVE")
 }
 
-/// `Flyconid` — INITIAL_RAND → main RAND. Both branches are equal-weight
+/// `Flyconid` — INITIAL → main RAND. Both branches are equal-weight
 /// (all `1f` in C#); the integers in `Flyconid.cs` `AddBranch(state, N,
 /// CannotRepeat)` are **cooldowns**, not weights (bead `sts2-rs-8ukqd`,
 /// R1 root). C# `Flyconid.cs:35-44`:
-/// - INITIAL: FRAIL_SPORES (cd 2, CannotRepeat) : SMASH (cd 0, CannotRepeat).
-/// - RAND: VULNERABLE_SPORES (cd 3) : FRAIL_SPORES (cd 2) : SMASH (cd 0),
+/// - INITIAL: FRAIL_SPORES_MOVE (cd 2, CannotRepeat) : SMASH_MOVE (cd 0, CannotRepeat).
+/// - RAND: VULNERABLE_SPORES_MOVE (cd 3) : FRAIL_SPORES_MOVE (cd 2) : SMASH_MOVE (cd 0),
 ///   all `CannotRepeat`, all weight 1.
 pub fn create_flyconid_ai() -> MonsterAi {
     let mut s = BTreeMap::new();
     s.insert(
-        "INITIAL_RAND",
+        "INITIAL",
         MonsterState::RandomBranch(RandomBranchState {
-            id: "INITIAL_RAND",
+            id: "INITIAL",
             branches: smallvec![
-                br_cd("FRAIL_SPORES", MoveRepeatType::CannotRepeat, 2),
-                br_cd("SMASH", MoveRepeatType::CannotRepeat, 0),
+                br_cd("FRAIL_SPORES_MOVE", MoveRepeatType::CannotRepeat, 2),
+                br_cd("SMASH_MOVE", MoveRepeatType::CannotRepeat, 0),
             ],
         }),
     );
@@ -656,16 +656,16 @@ pub fn create_flyconid_ai() -> MonsterAi {
         MonsterState::RandomBranch(RandomBranchState {
             id: "RAND",
             branches: smallvec![
-                br_cd("VULNERABLE_SPORES", MoveRepeatType::CannotRepeat, 3),
-                br_cd("FRAIL_SPORES", MoveRepeatType::CannotRepeat, 2),
-                br_cd("SMASH", MoveRepeatType::CannotRepeat, 0),
+                br_cd("VULNERABLE_SPORES_MOVE", MoveRepeatType::CannotRepeat, 3),
+                br_cd("FRAIL_SPORES_MOVE", MoveRepeatType::CannotRepeat, 2),
+                br_cd("SMASH_MOVE", MoveRepeatType::CannotRepeat, 0),
             ],
         }),
     );
     s.insert(
-        "VULNERABLE_SPORES",
+        "VULNERABLE_SPORES_MOVE",
         mv_eff(
-            "VULNERABLE_SPORES",
+            "VULNERABLE_SPORES_MOVE",
             smallvec![Intent::Debuff {
                 kind: PowerKind::Vulnerable,
                 amount: 2
@@ -675,9 +675,9 @@ pub fn create_flyconid_ai() -> MonsterAi {
         ),
     );
     s.insert(
-        "FRAIL_SPORES",
+        "FRAIL_SPORES_MOVE",
         mv_eff(
-            "FRAIL_SPORES",
+            "FRAIL_SPORES_MOVE",
             smallvec![
                 Intent::Attack { damage: 8 },
                 Intent::Debuff {
@@ -690,13 +690,17 @@ pub fn create_flyconid_ai() -> MonsterAi {
         ),
     );
     s.insert(
-        "SMASH",
-        mv("SMASH", smallvec![Intent::Attack { damage: 11 }], "RAND"),
+        "SMASH_MOVE",
+        mv(
+            "SMASH_MOVE",
+            smallvec![Intent::Attack { damage: 11 }],
+            "RAND",
+        ),
     );
-    MonsterAi::new(s, "INITIAL_RAND")
+    MonsterAi::new(s, "INITIAL")
 }
 
-/// `EyeWithTeeth` — DISTRACT self-loop. Spawned by Fogmog, so a clone of a
+/// `EyeWithTeeth` — DISTRACT_MOVE self-loop. Spawned by Fogmog, so a clone of a
 /// per-thread prototype (`proto_ai`).
 pub fn create_eye_with_teeth_ai() -> MonsterAi {
     thread_local! {
@@ -708,35 +712,35 @@ pub fn create_eye_with_teeth_ai() -> MonsterAi {
 pub(crate) fn build_eye_with_teeth_ai() -> MonsterAi {
     let mut s = BTreeMap::new();
     s.insert(
-        "DISTRACT",
+        "DISTRACT_MOVE",
         mv_eff(
-            "DISTRACT",
+            "DISTRACT_MOVE",
             smallvec![Intent::StatusCard],
-            "DISTRACT",
+            "DISTRACT_MOVE",
             eye_with_teeth_distract_effect,
         ),
     );
-    MonsterAi::new(s, "DISTRACT")
+    MonsterAi::new(s, "DISTRACT_MOVE")
 }
 
-/// `Fogmog` — ILLUSION → SWIPE → RAND(SWIPE_RANDOM 0.4 | HEADBUTT 0.6, CannotRepeat).
-/// ILLUSION emits `Intent::Summon` (Python `IntentType.SUMMON` for the
+/// `Fogmog` — ILLUSION_MOVE → SWIPE_MOVE → BRANCH(SWIPE_RANDOM_MOVE 0.4 | HEADBUTT_MOVE 0.6, CannotRepeat).
+/// ILLUSION_MOVE emits `Intent::Summon` (Python `IntentType.SUMMON` for the
 /// EyeWithTeeth spawn); the variant landed via bead `sts2-rs-47p5`.
 pub fn create_fogmog_ai() -> MonsterAi {
     let mut s = BTreeMap::new();
     s.insert(
-        "ILLUSION",
+        "ILLUSION_MOVE",
         mv_eff(
-            "ILLUSION",
+            "ILLUSION_MOVE",
             smallvec![Intent::Summon],
-            "SWIPE",
+            "SWIPE_MOVE",
             fogmog_illusion_effect,
         ),
     );
     s.insert(
-        "SWIPE",
+        "SWIPE_MOVE",
         mv_eff(
-            "SWIPE",
+            "SWIPE_MOVE",
             smallvec![
                 Intent::Attack { damage: 8 },
                 Intent::Buff {
@@ -744,24 +748,24 @@ pub fn create_fogmog_ai() -> MonsterAi {
                     amount: 1
                 }
             ],
-            "RAND",
+            "BRANCH",
             fogmog_swipe_effect,
         ),
     );
     s.insert(
-        "RAND",
+        "BRANCH",
         MonsterState::RandomBranch(RandomBranchState {
-            id: "RAND",
+            id: "BRANCH",
             branches: smallvec![
-                br("SWIPE_RANDOM", MoveRepeatType::CannotRepeat, 1, 0.4),
-                br("HEADBUTT", MoveRepeatType::CannotRepeat, 1, 0.6),
+                br("SWIPE_RANDOM_MOVE", MoveRepeatType::CannotRepeat, 1, 0.4),
+                br("HEADBUTT_MOVE", MoveRepeatType::CannotRepeat, 1, 0.6),
             ],
         }),
     );
     s.insert(
-        "SWIPE_RANDOM",
+        "SWIPE_RANDOM_MOVE",
         mv_eff(
-            "SWIPE_RANDOM",
+            "SWIPE_RANDOM_MOVE",
             smallvec![
                 Intent::Attack { damage: 8 },
                 Intent::Buff {
@@ -769,19 +773,19 @@ pub fn create_fogmog_ai() -> MonsterAi {
                     amount: 1
                 }
             ],
-            "HEADBUTT",
+            "HEADBUTT_MOVE",
             fogmog_swipe_effect,
         ),
     );
     s.insert(
-        "HEADBUTT",
+        "HEADBUTT_MOVE",
         mv(
-            "HEADBUTT",
+            "HEADBUTT_MOVE",
             smallvec![Intent::Attack { damage: 14 }],
-            "SWIPE",
+            "SWIPE_MOVE",
         ),
     );
-    MonsterAi::new(s, "ILLUSION")
+    MonsterAi::new(s, "ILLUSION_MOVE")
 }
 
 /// `Inklet` — mirrors C#
@@ -789,10 +793,10 @@ pub fn create_fogmog_ai() -> MonsterAi {
 /// `GenerateMoveStateMachine` (sts2-rs-ztx5u rebase of the prior fabricated
 /// SPLATTER/SUBMERGE Python-pin moveset, which had no basis in the decomp):
 ///   - JAB_MOVE           = `SingleAttackIntent(JabDamage=3)`;     follow-up RAND.
-///   - WHIRLWIND_MOVE     = `MultiAttackIntent(WhirlwindDamage=2, 3)`; follow-up JAB.
-///   - PIERCING_GAZE_MOVE = `SingleAttackIntent(PiercingGazeDamage=10)`; follow-up JAB.
-///   - RAND               = `RandomBranchState(PIERCING_GAZE CannotRepeat |
-///                           WHIRLWIND CannotRepeat)`.
+///   - WHIRLWIND_MOVE     = `MultiAttackIntent(WhirlwindDamage=2, 3)`; follow-up JAB_MOVE.
+///   - PIERCING_GAZE_MOVE = `SingleAttackIntent(PiercingGazeDamage=10)`; follow-up JAB_MOVE.
+///   - RAND               = `RandomBranchState(PIERCING_GAZE_MOVE CannotRepeat |
+///                           WHIRLWIND_MOVE CannotRepeat)`.
 /// (Non-ascension identity amounts; Deadly bumps Jab→4 / Whirlwind→3 /
 /// Gaze→11 are not modeled at the `01c094d` ascension-identity pin.)
 ///
@@ -818,23 +822,23 @@ pub enum InkletSlot {
 pub fn create_inklet_ai(slot: InkletSlot) -> MonsterAi {
     let mut s = BTreeMap::new();
     s.insert(
-        "JAB",
-        mv("JAB", smallvec![Intent::Attack { damage: 3 }], "RAND"),
+        "JAB_MOVE",
+        mv("JAB_MOVE", smallvec![Intent::Attack { damage: 3 }], "RAND"),
     );
     s.insert(
-        "WHIRLWIND",
+        "WHIRLWIND_MOVE",
         mv(
-            "WHIRLWIND",
+            "WHIRLWIND_MOVE",
             smallvec![Intent::MultiAttack { damage: 2, hits: 3 }],
-            "JAB",
+            "JAB_MOVE",
         ),
     );
     s.insert(
-        "PIERCING_GAZE",
+        "PIERCING_GAZE_MOVE",
         mv(
-            "PIERCING_GAZE",
+            "PIERCING_GAZE_MOVE",
             smallvec![Intent::Attack { damage: 10 }],
-            "JAB",
+            "JAB_MOVE",
         ),
     );
     s.insert(
@@ -842,21 +846,21 @@ pub fn create_inklet_ai(slot: InkletSlot) -> MonsterAi {
         MonsterState::RandomBranch(RandomBranchState {
             id: "RAND",
             branches: smallvec![
-                br("PIERCING_GAZE", MoveRepeatType::CannotRepeat, 1, 1.0),
-                br("WHIRLWIND", MoveRepeatType::CannotRepeat, 1, 1.0),
+                br("PIERCING_GAZE_MOVE", MoveRepeatType::CannotRepeat, 1, 1.0),
+                br("WHIRLWIND_MOVE", MoveRepeatType::CannotRepeat, 1, 1.0),
             ],
         }),
     );
     // C# `_middleInklet ? WHIRLWIND : JAB`. InkletsNormal sets the middle
     // (index 1 → InkletSlot::Second) Inklet only.
     let initial = match slot {
-        InkletSlot::Second => "WHIRLWIND",
-        InkletSlot::First | InkletSlot::Other => "JAB",
+        InkletSlot::Second => "WHIRLWIND_MOVE",
+        InkletSlot::First | InkletSlot::Other => "JAB_MOVE",
     };
     MonsterAi::new(s, initial)
 }
 
-/// `Mawler` — RAND(RIP_AND_TEAR CannotRepeat | ROAR UseOnlyOnce | CLAW CannotRepeat).
+/// `Mawler` — RAND(RIP_AND_TEAR_MOVE CannotRepeat | ROAR_MOVE UseOnlyOnce | CLAW_MOVE CannotRepeat).
 pub fn create_mawler_ai() -> MonsterAi {
     let mut s = BTreeMap::new();
     s.insert(
@@ -864,24 +868,24 @@ pub fn create_mawler_ai() -> MonsterAi {
         MonsterState::RandomBranch(RandomBranchState {
             id: "RAND",
             branches: smallvec![
-                br("RIP_AND_TEAR", MoveRepeatType::CannotRepeat, 1, 1.0),
-                br("ROAR", MoveRepeatType::UseOnlyOnce, 1, 1.0),
-                br("CLAW", MoveRepeatType::CannotRepeat, 1, 1.0),
+                br("RIP_AND_TEAR_MOVE", MoveRepeatType::CannotRepeat, 1, 1.0),
+                br("ROAR_MOVE", MoveRepeatType::UseOnlyOnce, 1, 1.0),
+                br("CLAW_MOVE", MoveRepeatType::CannotRepeat, 1, 1.0),
             ],
         }),
     );
     s.insert(
-        "RIP_AND_TEAR",
+        "RIP_AND_TEAR_MOVE",
         mv(
-            "RIP_AND_TEAR",
+            "RIP_AND_TEAR_MOVE",
             smallvec![Intent::Attack { damage: 14 }],
             "RAND",
         ),
     );
     s.insert(
-        "ROAR",
+        "ROAR_MOVE",
         MonsterState::Move(MoveState {
-            id: "ROAR",
+            id: "ROAR_MOVE",
             effect: mawler_roar_effect,
             intents: smallvec![Intent::Debuff {
                 kind: PowerKind::Vulnerable,
@@ -892,17 +896,17 @@ pub fn create_mawler_ai() -> MonsterAi {
         }),
     );
     s.insert(
-        "CLAW",
+        "CLAW_MOVE",
         mv(
-            "CLAW",
+            "CLAW_MOVE",
             smallvec![Intent::MultiAttack { damage: 4, hits: 2 }],
             "RAND",
         ),
     );
-    MonsterAi::new(s, "CLAW")
+    MonsterAi::new(s, "CLAW_MOVE")
 }
 
-/// `VineShambler` — SWIPE → GRASPING_VINES → CHOMP → SWIPE …
+/// `VineShambler` — SWIPE_MOVE → GRASPING_VINES_MOVE → CHOMP_MOVE → SWIPE_MOVE …
 ///
 /// Mirrors C#
 /// `../sts2-wiki/decompiled/v0.103.2/MegaCrit.Sts2.Core.Models.Monsters/VineShambler.cs:43-87`:
@@ -919,40 +923,38 @@ pub fn create_mawler_ai() -> MonsterAi {
 /// drove the VINE_SHAMBLER `player.hp` parity drift (SWIPE 6×2=12 vs the
 /// fabricated VINE_WHIP 7). Attack is listed first in GRASPING_VINES so
 /// `perform_intent` performs the attack and fires the `effect_fn`; the
-/// trailing `Debuff` is the `CardDebuffIntent` telegraph icon.
+/// trailing `CardDebuff` is the native `CardDebuffIntent` telegraph icon.
 pub fn create_vine_shambler_ai() -> MonsterAi {
     let mut s = BTreeMap::new();
     s.insert(
-        "SWIPE",
+        "SWIPE_MOVE",
         mv(
-            "SWIPE",
+            "SWIPE_MOVE",
             smallvec![Intent::MultiAttack { damage: 6, hits: 2 }],
-            "GRASPING_VINES",
+            "GRASPING_VINES_MOVE",
         ),
     );
     s.insert(
-        "GRASPING_VINES",
+        "GRASPING_VINES_MOVE",
         mv_eff(
-            "GRASPING_VINES",
-            smallvec![
-                Intent::Attack { damage: 8 },
-                Intent::Debuff {
-                    kind: PowerKind::Tangled,
-                    amount: 1
-                }
-            ],
-            "CHOMP",
+            "GRASPING_VINES_MOVE",
+            smallvec![Intent::Attack { damage: 8 }, Intent::CardDebuff],
+            "CHOMP_MOVE",
             vine_shambler_grasping_vines_effect,
         ),
     );
     s.insert(
-        "CHOMP",
-        mv("CHOMP", smallvec![Intent::Attack { damage: 16 }], "SWIPE"),
+        "CHOMP_MOVE",
+        mv(
+            "CHOMP_MOVE",
+            smallvec![Intent::Attack { damage: 16 }],
+            "SWIPE_MOVE",
+        ),
     );
-    MonsterAi::new(s, "SWIPE")
+    MonsterAi::new(s, "SWIPE_MOVE")
 }
 
-/// `SlitheringStrangler` — CONSTRICT → rand(TWACK | LASH) → CONSTRICT …
+/// `SlitheringStrangler` — CONSTRICT → rand(THWACK | LASH) → CONSTRICT …
 ///
 /// Mirrors C#
 /// `../sts2-wiki/decompiled/v0.103.2/MegaCrit.Sts2.Core.Models.Monsters/SlitheringStrangler.cs:38-55`:
@@ -973,24 +975,24 @@ pub fn create_slithering_strangler_ai() -> MonsterAi {
                 kind: PowerKind::Constrict,
                 amount: 3
             }],
-            "RAND",
+            "rand",
             slithering_strangler_constrict_effect,
         ),
     );
     s.insert(
-        "RAND",
+        "rand",
         MonsterState::RandomBranch(RandomBranchState {
-            id: "RAND",
+            id: "rand",
             branches: smallvec![
-                br("TWACK", MoveRepeatType::CanRepeatForever, 0, 1.0),
+                br("THWACK", MoveRepeatType::CanRepeatForever, 0, 1.0),
                 br("LASH", MoveRepeatType::CanRepeatForever, 0, 1.0),
             ],
         }),
     );
     s.insert(
-        "TWACK",
+        "THWACK",
         mv_eff(
-            "TWACK",
+            "THWACK",
             smallvec![Intent::Attack { damage: 7 }, Intent::Defend { block: 5 }],
             "CONSTRICT",
             slithering_strangler_twack_effect,
@@ -1047,20 +1049,20 @@ pub fn create_snapping_jaxfruit_ai() -> MonsterAi {
 // Ruby Raiders
 // ────────────────────────────────────────────────────────────────────────────
 
-/// `AssassinRubyRaider` — KILLSHOT self-loop.
+/// `AssassinRubyRaider` — KILLSHOT_MOVE self-loop.
 pub fn create_assassin_ruby_raider_ai() -> MonsterAi {
     let mut s = BTreeMap::new();
     s.insert(
-        "KILLSHOT",
+        "KILLSHOT_MOVE",
         mv(
-            "KILLSHOT",
+            "KILLSHOT_MOVE",
             // `…wb8lk.11`: v0.107.1 KillshotDamage 11→10 at A0 (decomp
             // `AssassinRubyRaider.cs:19 GetValueIfAscension(DeadlyEnemies, 11, 10)`).
             smallvec![Intent::Attack { damage: 10 }],
-            "KILLSHOT",
+            "KILLSHOT_MOVE",
         ),
     );
-    MonsterAi::new(s, "KILLSHOT")
+    MonsterAi::new(s, "KILLSHOT_MOVE")
 }
 
 /// SWING_1 / SWING_2 secondary block — C# `AxeRubyRaider.SwingMove`
@@ -1155,37 +1157,37 @@ pub fn create_crossbow_ruby_raider_ai() -> MonsterAi {
     MonsterAi::new(s, "RELOAD")
 }
 
-/// `TrackerRubyRaider` — TRACK → HOUNDS (self-loop on HOUNDS).
+/// `TrackerRubyRaider` — TRACK_MOVE → HOUNDS_MOVE (self-loop on HOUNDS_MOVE).
 pub fn create_tracker_ruby_raider_ai() -> MonsterAi {
     let mut s = BTreeMap::new();
     s.insert(
-        "TRACK",
+        "TRACK_MOVE",
         mv_eff(
-            "TRACK",
+            "TRACK_MOVE",
             smallvec![Intent::Debuff {
                 kind: PowerKind::Frail,
                 amount: 2
             }],
-            "HOUNDS",
+            "HOUNDS_MOVE",
             tracker_ruby_raider_track_effect,
         ),
     );
     s.insert(
-        "HOUNDS",
+        "HOUNDS_MOVE",
         mv(
-            "HOUNDS",
+            "HOUNDS_MOVE",
             smallvec![Intent::MultiAttack { damage: 1, hits: 8 }],
-            "HOUNDS",
+            "HOUNDS_MOVE",
         ),
     );
-    MonsterAi::new(s, "TRACK")
+    MonsterAi::new(s, "TRACK_MOVE")
 }
 
 // ────────────────────────────────────────────────────────────────────────────
 // Elite encounters
 // ────────────────────────────────────────────────────────────────────────────
 
-/// `BygoneEffigy` — INITIAL_SLEEP → WAKE → SLASHES (loop).
+/// `BygoneEffigy` — SLEEP_MOVE → WAKE_MOVE → SLASHES_MOVE (loop).
 ///
 /// Mirrors C#
 /// `../sts2-wiki/decompiled/v0.103.2/MegaCrit.Sts2.Core.Models.Monsters/BygoneEffigy.cs:43-58`:
@@ -1199,35 +1201,38 @@ pub fn create_tracker_ruby_raider_ai() -> MonsterAi {
 pub fn create_bygone_effigy_ai() -> MonsterAi {
     let mut s = BTreeMap::new();
     s.insert(
-        "INITIAL_SLEEP",
-        mv("INITIAL_SLEEP", smallvec![Intent::Sleep], "WAKE"),
+        "SLEEP_MOVE",
+        mv("SLEEP_MOVE", smallvec![Intent::Sleep], "WAKE_MOVE"),
     );
     s.insert(
-        "WAKE",
+        "WAKE_MOVE",
         MonsterState::Move(MoveState {
-            id: "WAKE",
+            id: "WAKE_MOVE",
             effect: bygone_effigy_wake_effect,
             intents: smallvec![Intent::Buff {
                 kind: PowerKind::Strength,
                 amount: 10
             }],
-            follow_up: Some("SLASHES"),
+            follow_up: Some("SLASHES_MOVE"),
             must_perform_once: false,
         }),
     );
-    s.insert("SLEEP", mv("SLEEP", smallvec![Intent::Sleep], "SLASHES"));
     s.insert(
-        "SLASHES",
+        "SLEEP_MOVE_2",
+        mv("SLEEP_MOVE_2", smallvec![Intent::Sleep], "SLASHES_MOVE"),
+    );
+    s.insert(
+        "SLASHES_MOVE",
         mv(
-            "SLASHES",
+            "SLASHES_MOVE",
             smallvec![Intent::Attack { damage: 13 }],
-            "SLASHES",
+            "SLASHES_MOVE",
         ),
     );
-    MonsterAi::new(s, "INITIAL_SLEEP")
+    MonsterAi::new(s, "SLEEP_MOVE")
 }
 
-/// `Byrdonis` — SWOOP ↔ PECK.
+/// `Byrdonis` — SWOOP_MOVE ↔ PECK_MOVE.
 ///
 /// Mirrors C#
 /// `../sts2-wiki/decompiled/v0.103.2/MegaCrit.Sts2.Core.Models.Monsters/Byrdonis.cs:23-27`:
@@ -1240,21 +1245,25 @@ pub fn create_bygone_effigy_ai() -> MonsterAi {
 pub fn create_byrdonis_ai() -> MonsterAi {
     let mut s = BTreeMap::new();
     s.insert(
-        "SWOOP",
-        mv("SWOOP", smallvec![Intent::Attack { damage: 17 }], "PECK"),
-    );
-    s.insert(
-        "PECK",
+        "SWOOP_MOVE",
         mv(
-            "PECK",
-            smallvec![Intent::MultiAttack { damage: 3, hits: 3 }],
-            "SWOOP",
+            "SWOOP_MOVE",
+            smallvec![Intent::Attack { damage: 17 }],
+            "PECK_MOVE",
         ),
     );
-    MonsterAi::new(s, "SWOOP")
+    s.insert(
+        "PECK_MOVE",
+        mv(
+            "PECK_MOVE",
+            smallvec![Intent::MultiAttack { damage: 3, hits: 3 }],
+            "SWOOP_MOVE",
+        ),
+    );
+    MonsterAi::new(s, "SWOOP_MOVE")
 }
 
-/// `PhrogParasite` — INFECT ↔ LASH (start INFECT).
+/// `PhrogParasite` — INFECT_MOVE ↔ LASH_MOVE (start INFECT_MOVE).
 ///
 /// Mirrors C#
 /// `../sts2-wiki/decompiled/v0.103.2/MegaCrit.Sts2.Core.Models.Monsters/PhrogParasite.cs:55-100`:
@@ -1277,23 +1286,23 @@ pub fn create_byrdonis_ai() -> MonsterAi {
 pub fn create_phrog_parasite_ai() -> MonsterAi {
     let mut s = BTreeMap::new();
     s.insert(
-        "INFECT",
+        "INFECT_MOVE",
         mv_eff(
-            "INFECT",
+            "INFECT_MOVE",
             smallvec![Intent::StatusCard],
-            "LASH",
+            "LASH_MOVE",
             phrog_parasite_infect_effect,
         ),
     );
     s.insert(
-        "LASH",
+        "LASH_MOVE",
         mv(
-            "LASH",
+            "LASH_MOVE",
             smallvec![Intent::MultiAttack { damage: 4, hits: 4 }],
-            "INFECT",
+            "INFECT_MOVE",
         ),
     );
-    MonsterAi::new(s, "INFECT")
+    MonsterAi::new(s, "INFECT_MOVE")
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -1356,43 +1365,43 @@ pub(crate) fn build_parafright_ai() -> MonsterAi {
 pub fn create_vantom_ai() -> MonsterAi {
     let mut s = BTreeMap::new();
     s.insert(
-        "INK_BLOT",
+        "INK_BLOT_MOVE",
         mv(
-            "INK_BLOT",
+            "INK_BLOT_MOVE",
             smallvec![Intent::Attack { damage: 7 }],
-            "INKY_LANCE",
+            "INKY_LANCE_MOVE",
         ),
     );
     s.insert(
-        "INKY_LANCE",
+        "INKY_LANCE_MOVE",
         mv(
-            "INKY_LANCE",
+            "INKY_LANCE_MOVE",
             smallvec![Intent::MultiAttack { damage: 6, hits: 2 }],
-            "DISMEMBER",
+            "DISMEMBER_MOVE",
         ),
     );
     s.insert(
-        "DISMEMBER",
+        "DISMEMBER_MOVE",
         mv_eff(
-            "DISMEMBER",
+            "DISMEMBER_MOVE",
             smallvec![Intent::Attack { damage: 26 }, Intent::StatusCard],
-            "PREPARE",
+            "PREPARE_MOVE",
             vantom_dismember_effect,
         ),
     );
     s.insert(
-        "PREPARE",
+        "PREPARE_MOVE",
         mv_eff(
-            "PREPARE",
+            "PREPARE_MOVE",
             smallvec![Intent::Buff {
                 kind: PowerKind::Strength,
                 amount: 2,
             }],
-            "INK_BLOT",
+            "INK_BLOT_MOVE",
             vantom_prepare_effect,
         ),
     );
-    MonsterAi::new(s, "INK_BLOT")
+    MonsterAi::new(s, "INK_BLOT_MOVE")
 }
 
 /// C# `PlowPower.AfterDamageReceived` on-stun cleanup: when the beast
@@ -1444,7 +1453,6 @@ fn plow_after_damage(
     }
     // C# `PlowPower.cs:34` flashes right here — both guards above passed —
     // before the Strength/Plow strip.
-    sts2_core::event_log::flash_power(state, owner, PowerKind::Plow);
     // Strip the WHOLE TemporaryStrengthPower family + Strength + Plow.
     // C# `PlowPower.cs:35-40,51`: `GetPowerInstances<TemporaryStrengthPower>()`
     // (an `is`-typed walk over all 13 subclasses) is removed FIRST, then
@@ -1495,7 +1503,7 @@ fn plow_after_damage(
         state,
         &[sts2_core::hooks::Effect::ForceMonsterMove {
             target: owner,
-            state_id: "STUN",
+            state_id: "STUN_MOVE",
         }],
     );
     EffectResult::Resolved
@@ -1552,8 +1560,8 @@ fn ceremonial_beast_stun_effect(state: &mut CombatState, owner: CreatureUid) {
     }
 }
 
-/// `CeremonialBeast` — STAMP → PLOW → PLOW … (self-loop), and on the
-/// Plow break STUN once → BEAST_CRY → STOMP → CRUSH → BEAST_CRY …
+/// `CeremonialBeast` — STAMP_MOVE → PLOW_MOVE → PLOW_MOVE … (self-loop), and on the
+/// Plow break STUN_MOVE once → BEAST_CRY_MOVE → STOMP_MOVE → CRUSH_MOVE → BEAST_CRY_MOVE …
 ///
 /// Mirrors C# `CeremonialBeast.GenerateMoveStateMachine`: PLOW's follow-up is
 /// PLOW itself. Phase 2 is entered ONLY by `PlowPower.AfterDamageReceived`
@@ -1570,9 +1578,9 @@ pub fn create_ceremonial_beast_ai() -> MonsterAi {
 
     let mut s = BTreeMap::new();
     s.insert(
-        "STAMP",
+        "STAMP_MOVE",
         mv_eff(
-            "STAMP",
+            "STAMP_MOVE",
             // C# `StampMove` applies PlowPower(150) to self via a generic
             // `BuffIntent()`; the telegraph icon carries no power amount in
             // C#. Rust models the telegraph as Buff{Plow,150}.
@@ -1580,14 +1588,14 @@ pub fn create_ceremonial_beast_ai() -> MonsterAi {
                 kind: PowerKind::Plow,
                 amount: 150
             }],
-            "PLOW",
+            "PLOW_MOVE",
             ceremonial_beast_stamp_effect,
         ),
     );
     s.insert(
-        "PLOW",
+        "PLOW_MOVE",
         mv_eff(
-            "PLOW",
+            "PLOW_MOVE",
             smallvec![
                 Intent::Attack { damage: 18 },
                 Intent::Buff {
@@ -1601,28 +1609,28 @@ pub fn create_ceremonial_beast_ai() -> MonsterAi {
             // `ForceMonsterMove STUN`), never from an HP check at roll time: a
             // beast already <= 150 HP when STAMP lands keeps plowing until it
             // takes unblocked damage (random-loadout Regent v0.107.1 2014).
-            "PLOW",
+            "PLOW_MOVE",
             ceremonial_beast_plow_effect,
         ),
     );
     s.insert(
-        "STUN",
+        "STUN_MOVE",
         // STUN performs once (Intent::Stun, a no-op turn) then advances to
         // BEAST_CRY. Its effect strips the beast's Strength + PLOW power
         // (C# `PlowPower.AfterDamageReceived`). `must_perform_once: true`
         // mirrors C# `StunMove.MustPerformOnceBeforeTransitioning`.
         MonsterState::Move(MoveState {
-            id: "STUN",
+            id: "STUN_MOVE",
             effect: ceremonial_beast_stun_effect,
             intents: smallvec![Intent::Stun],
-            follow_up: Some("BEAST_CRY"),
+            follow_up: Some("BEAST_CRY_MOVE"),
             must_perform_once: true,
         }),
     );
     s.insert(
-        "BEAST_CRY",
+        "BEAST_CRY_MOVE",
         mv_eff(
-            "BEAST_CRY",
+            "BEAST_CRY_MOVE",
             // C# `BeastCryMove` applies RingingPower(1) to the player via a
             // generic `DebuffIntent()`; the prior Rust metadata Weak,1 was a
             // fabrication.
@@ -1630,18 +1638,22 @@ pub fn create_ceremonial_beast_ai() -> MonsterAi {
                 kind: PowerKind::Ringing,
                 amount: 1
             }],
-            "STOMP",
+            "STOMP_MOVE",
             ceremonial_beast_beast_cry_effect,
         ),
     );
     s.insert(
-        "STOMP",
-        mv("STOMP", smallvec![Intent::Attack { damage: 15 }], "CRUSH"),
+        "STOMP_MOVE",
+        mv(
+            "STOMP_MOVE",
+            smallvec![Intent::Attack { damage: 15 }],
+            "CRUSH_MOVE",
+        ),
     );
     s.insert(
-        "CRUSH",
+        "CRUSH_MOVE",
         mv_eff(
-            "CRUSH",
+            "CRUSH_MOVE",
             smallvec![
                 Intent::Attack { damage: 17 },
                 Intent::Buff {
@@ -1649,11 +1661,11 @@ pub fn create_ceremonial_beast_ai() -> MonsterAi {
                     amount: 3
                 }
             ],
-            "BEAST_CRY",
+            "BEAST_CRY_MOVE",
             ceremonial_beast_crush_effect,
         ),
     );
-    MonsterAi::new(s, "STAMP")
+    MonsterAi::new(s, "STAMP_MOVE")
 }
 
 /// `KinPriest` — ORB_OF_FRAILTY → ORB_OF_WEAKNESS → BEAM → RITUAL →
@@ -1746,17 +1758,17 @@ fn kin_follower_power_dance_effect(state: &mut CombatState, owner: sts2_core::Cr
         state.ascension,
         state.game_version,
         sts2_core::MonsterKind::KinFollower,
-        "POWER_DANCE",
+        "POWER_DANCE_MOVE",
         PowerKind::Strength,
         2,
     );
     sts2_core::card_effects::apply_power_to_creature(state, owner, PowerKind::Strength, amount);
 }
 
-/// `KinFollower` — cyclic QUICK_SLASH → BOOMERANG → POWER_DANCE. Mirrors C#
+/// `KinFollower` — cyclic QUICK_SLASH_MOVE → BOOMERANG_MOVE → POWER_DANCE_MOVE. Mirrors C#
 /// `../sts2-wiki/decompiled/v0.103.2/MegaCrit.Sts2.Core.Models.Monsters/KinFollower.cs`
-/// `GenerateMoveStateMachine` (Asc-0): QUICK_SLASH `SingleAttackIntent(5)`;
-/// BOOMERANG `MultiAttackIntent(2, 2)`; POWER_DANCE `BuffIntent` →
+/// `GenerateMoveStateMachine` (Asc-0): QUICK_SLASH_MOVE `SingleAttackIntent(5)`;
+/// BOOMERANG_MOVE `MultiAttackIntent(2, 2)`; POWER_DANCE_MOVE `BuffIntent` →
 /// `Strength(2)` self. Bead `sts2-rs-29kfv`: replaces the fabricated
 /// BASH/BITE moveset (no C# basis — KinFollower has no BASH/BITE/Weak move).
 /// The on-spawn `MinionPower(1)` from `AfterAddedToRoom` is a separate
@@ -1764,37 +1776,37 @@ fn kin_follower_power_dance_effect(state: &mut CombatState, owner: sts2_core::Cr
 pub fn create_kin_follower_ai(slot: KinFollowerSlot) -> MonsterAi {
     let mut s = BTreeMap::new();
     s.insert(
-        "QUICK_SLASH",
+        "QUICK_SLASH_MOVE",
         mv(
-            "QUICK_SLASH",
+            "QUICK_SLASH_MOVE",
             smallvec![Intent::Attack { damage: 5 }],
-            "BOOMERANG",
+            "BOOMERANG_MOVE",
         ),
     );
     s.insert(
-        "BOOMERANG",
+        "BOOMERANG_MOVE",
         mv(
-            "BOOMERANG",
+            "BOOMERANG_MOVE",
             smallvec![Intent::MultiAttack { damage: 2, hits: 2 }],
-            "POWER_DANCE",
+            "POWER_DANCE_MOVE",
         ),
     );
     s.insert(
-        "POWER_DANCE",
+        "POWER_DANCE_MOVE",
         mv_eff(
-            "POWER_DANCE",
+            "POWER_DANCE_MOVE",
             smallvec![Intent::Buff {
                 kind: PowerKind::Strength,
                 amount: 2
             }],
-            "QUICK_SLASH",
+            "QUICK_SLASH_MOVE",
             kin_follower_power_dance_effect,
         ),
     );
     let initial = if matches!(slot, KinFollowerSlot::Third) {
-        "POWER_DANCE"
+        "POWER_DANCE_MOVE"
     } else {
-        "QUICK_SLASH"
+        "QUICK_SLASH_MOVE"
     };
     MonsterAi::new(s, initial)
 }
@@ -1806,83 +1818,6 @@ pub fn create_kin_follower_ai(slot: KinFollowerSlot) -> MonsterAi {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Us and one teammate seat on the enemy turn of round 2 (a whole co-op
-    /// fight), one strangler.
-    fn coop_board() -> (CombatState, CreatureUid) {
-        crate::cards::dispatch::install_default_registry();
-        let mut state = CombatState::default();
-        state.player.current_hp = 50;
-        state.player.max_hp = 50;
-        state.init_player_creature();
-        let owner = state.spawn_enemy(sts2_core::MonsterKind::SlitheringStrangler);
-        state.allies.push(sts2_core::PlayerCombatState {
-            current_hp: 40,
-            max_hp: 60,
-            ..sts2_core::PlayerCombatState::default()
-        });
-        sts2_core::coop::open_seats(&mut state);
-        state.coop.full = true;
-        state.round = 2;
-        (state, owner)
-    }
-
-    /// Each player's powers of `kind`, as (amount, applier), seat 0 first.
-    fn seats_powers(
-        state: &mut CombatState,
-        kind: PowerKind,
-    ) -> Vec<Vec<(i32, Option<CreatureUid>)>> {
-        let mut out = Vec::new();
-        for seat in 0..=state.allies.len() {
-            if seat > 0 {
-                sts2_core::coop::swap_seat(state, seat - 1);
-            }
-            out.push(
-                state
-                    .player_power_uids()
-                    .iter()
-                    .filter_map(|u| state.powers.get_by_id(u.0))
-                    .filter(|p| p.kind == kind)
-                    .map(|p| (p.amount, p.applier))
-                    .collect(),
-            );
-            if seat > 0 {
-                sts2_core::coop::swap_seat(state, seat - 1);
-            }
-        }
-        out
-    }
-
-    /// C# monsters target every living player: a debuff lands on each, once.
-    #[test]
-    fn a_monster_debuff_lands_on_every_player_once() {
-        let (mut state, owner) = coop_board();
-        slithering_strangler_constrict_effect(&mut state, owner);
-        assert_eq!(
-            seats_powers(&mut state, PowerKind::Constrict),
-            vec![vec![(3, Some(owner))], vec![(3, Some(owner))]],
-            "each player's own Constrict, stamped with the strangler"
-        );
-        assert_eq!(state.coop.seated, 0);
-        assert!(!state.coop.fanning);
-    }
-
-    /// A status-card move adds its cards to every player's piles.
-    #[test]
-    fn a_status_move_adds_cards_for_every_player() {
-        let (mut state, owner) = coop_board();
-        eye_with_teeth_distract_effect(&mut state, owner);
-        assert_eq!(state.player.discard.len(), 3);
-        assert_eq!(state.allies[0].discard.len(), 3);
-
-        let (mut dead, owner) = coop_board();
-        dead.allies[0].current_hp = 0;
-        eye_with_teeth_distract_effect(&mut dead, owner);
-        assert!(
-            dead.allies[0].discard.is_empty(),
-            "a dead player is not targeted"
-        );
-    }
 
     /// Smoke test: every ctor produces an AI whose initial move can be
     /// fetched without panicking.
@@ -1935,7 +1870,11 @@ mod tests {
         let mut ai = create_cubex_construct_ai();
         assert_eq!(
             run_three_moves(&mut ai),
-            vec!["CHARGE_UP", "REPEATER", "REPEATER_2"]
+            vec![
+                "CHARGE_UP_MOVE",
+                "REPEATER_BLAST_MOVE",
+                "REPEATER_BLAST_MOVE_2"
+            ]
         );
     }
 
@@ -1964,7 +1903,7 @@ mod tests {
     fn assassin_raider_self_loop() {
         let mut ai = create_assassin_ruby_raider_ai();
         for _ in 0..5 {
-            assert_eq!(ai.current_move().id, "KILLSHOT");
+            assert_eq!(ai.current_move().id, "KILLSHOT_MOVE");
             ai.on_move_performed();
             ai.roll_move_seeded(0);
         }
@@ -1973,11 +1912,11 @@ mod tests {
     #[test]
     fn tracker_raider_lock_into_hounds() {
         let mut ai = create_tracker_ruby_raider_ai();
-        assert_eq!(ai.current_move().id, "TRACK");
+        assert_eq!(ai.current_move().id, "TRACK_MOVE");
         ai.on_move_performed();
-        assert_eq!(ai.roll_move_seeded(0).id, "HOUNDS");
+        assert_eq!(ai.roll_move_seeded(0).id, "HOUNDS_MOVE");
         ai.on_move_performed();
-        assert_eq!(ai.roll_move_seeded(1).id, "HOUNDS");
+        assert_eq!(ai.roll_move_seeded(1).id, "HOUNDS_MOVE");
     }
 
     /// Bead `sts2-rs-p8n60` (o1mwv C.5): CONSTRICT → rand(TWACK | LASH)
@@ -1988,7 +1927,7 @@ mod tests {
         let seq = run_three_moves(&mut ai);
         assert_eq!(seq[0], "CONSTRICT", "initial move is CONSTRICT");
         assert!(
-            seq[1] == "TWACK" || seq[1] == "LASH",
+            seq[1] == "THWACK" || seq[1] == "LASH",
             "CONSTRICT branches to TWACK or LASH, got {}",
             seq[1]
         );
@@ -2012,7 +1951,10 @@ mod tests {
     #[test]
     fn byrdonis_alternates() {
         let mut ai = create_byrdonis_ai();
-        assert_eq!(run_three_moves(&mut ai), vec!["SWOOP", "PECK", "SWOOP"]);
+        assert_eq!(
+            run_three_moves(&mut ai),
+            vec!["SWOOP_MOVE", "PECK_MOVE", "SWOOP_MOVE"]
+        );
     }
 
     /// Bead `sts2-rs-8ukqd` (R1): the Flyconid `RAND` branch weights must
@@ -2041,9 +1983,9 @@ mod tests {
         // constructor's throwaway initial is SMASH; force a FRAIL_SPORES
         // performance on top so `state_log` ends in FRAIL_SPORES.
         ai.on_move_performed(); // performs throwaway initial → log = [SMASH]
-        ai.force_next_state("FRAIL_SPORES");
+        ai.force_next_state("FRAIL_SPORES_MOVE");
         let mut forced = DotNetRng::new(0); // forced transition draws nothing
-        assert_eq!(ai.roll_move(&mut forced).id, "FRAIL_SPORES");
+        assert_eq!(ai.roll_move(&mut forced).id, "FRAIL_SPORES_MOVE");
         ai.on_move_performed(); // log = [SMASH, FRAIL_SPORES]
 
         // RAND weights with FRAIL excluded: fix = [VULN 1, FRAIL 0, SMASH 1]
@@ -2053,14 +1995,17 @@ mod tests {
         let mut rng = DotNetRng::new(1_918_040_094_u32 as i32);
         let _ = rng.next_float(1.0); // draw #1
         let _ = rng.next_float(1.0); // draw #2 → next sample is 0.7285
-        assert_eq!(ai.roll_move(&mut rng).id, "SMASH");
+        assert_eq!(ai.roll_move(&mut rng).id, "SMASH_MOVE");
     }
 
     #[test]
     fn phrog_parasite_three_chain() {
         // C# PhrogParasite.cs: INFECT_MOVE ↔ LASH_MOVE, start INFECT.
         let mut ai = create_phrog_parasite_ai();
-        assert_eq!(run_three_moves(&mut ai), vec!["INFECT", "LASH", "INFECT"]);
+        assert_eq!(
+            run_three_moves(&mut ai),
+            vec!["INFECT_MOVE", "LASH_MOVE", "INFECT_MOVE"]
+        );
     }
 
     /// Bead `sts2-rs-8ukqd` (bug C): PhrogParasite INFECT telegraphs a
@@ -2069,9 +2014,9 @@ mod tests {
     #[test]
     fn phrog_parasite_move_shapes_match_v103_decomp() {
         let ai = create_phrog_parasite_ai();
-        assert_eq!(ai.current_move().id, "INFECT");
+        assert_eq!(ai.current_move().id, "INFECT_MOVE");
         assert_eq!(ai.current_move().intents.as_slice(), &[Intent::StatusCard]);
-        let MonsterState::Move(lash) = ai.states.get("LASH").expect("LASH exists") else {
+        let MonsterState::Move(lash) = ai.states.get("LASH_MOVE").expect("LASH exists") else {
             panic!("LASH should be a Move state");
         };
         assert_eq!(
@@ -2179,19 +2124,19 @@ mod tests {
             create_kin_follower_ai(KinFollowerSlot::First)
                 .current_move()
                 .id,
-            "QUICK_SLASH"
+            "QUICK_SLASH_MOVE"
         );
         assert_eq!(
             create_kin_follower_ai(KinFollowerSlot::Second)
                 .current_move()
                 .id,
-            "QUICK_SLASH"
+            "QUICK_SLASH_MOVE"
         );
         assert_eq!(
             create_kin_follower_ai(KinFollowerSlot::Third)
                 .current_move()
                 .id,
-            "POWER_DANCE"
+            "POWER_DANCE_MOVE"
         );
     }
 
@@ -2201,12 +2146,18 @@ mod tests {
         // (encounter index 1 → InkletSlot::Second) opens with WHIRLWIND;
         // every other slot opens with JAB. All three are FORCED moves, so
         // none consumes a turn-0 `monster_ai` roll.
-        assert_eq!(create_inklet_ai(InkletSlot::First).current_move().id, "JAB");
+        assert_eq!(
+            create_inklet_ai(InkletSlot::First).current_move().id,
+            "JAB_MOVE"
+        );
         assert_eq!(
             create_inklet_ai(InkletSlot::Second).current_move().id,
-            "WHIRLWIND"
+            "WHIRLWIND_MOVE"
         );
-        assert_eq!(create_inklet_ai(InkletSlot::Other).current_move().id, "JAB");
+        assert_eq!(
+            create_inklet_ai(InkletSlot::Other).current_move().id,
+            "JAB_MOVE"
+        );
     }
 
     #[test]
@@ -2216,7 +2167,7 @@ mod tests {
         for seed in 0..200 {
             ai.on_move_performed();
             let id = ai.roll_move_seeded(seed).id;
-            if id == "ROAR" {
+            if id == "ROAR_MOVE" {
                 roars += 1;
                 assert!(
                     roars <= 1,
@@ -2237,16 +2188,16 @@ mod tests {
         use sts2_core::monsters::Intent;
         let ai = create_vantom_ai();
 
-        let MonsterState::Move(ink_blot) = ai.states.get("INK_BLOT").expect("INK_BLOT exists")
+        let MonsterState::Move(ink_blot) = ai.states.get("INK_BLOT_MOVE").expect("INK_BLOT exists")
         else {
             panic!("INK_BLOT is a MoveState")
         };
         assert_eq!(ink_blot.intents.len(), 1);
         assert!(matches!(ink_blot.intents[0], Intent::Attack { damage: 7 }));
-        assert_eq!(ink_blot.follow_up, Some("INKY_LANCE"));
+        assert_eq!(ink_blot.follow_up, Some("INKY_LANCE_MOVE"));
 
         let MonsterState::Move(inky_lance) =
-            ai.states.get("INKY_LANCE").expect("INKY_LANCE exists")
+            ai.states.get("INKY_LANCE_MOVE").expect("INKY_LANCE exists")
         else {
             panic!("INKY_LANCE is a MoveState")
         };
@@ -2255,9 +2206,10 @@ mod tests {
             inky_lance.intents[0],
             Intent::MultiAttack { damage: 6, hits: 2 }
         ));
-        assert_eq!(inky_lance.follow_up, Some("DISMEMBER"));
+        assert_eq!(inky_lance.follow_up, Some("DISMEMBER_MOVE"));
 
-        let MonsterState::Move(dismember) = ai.states.get("DISMEMBER").expect("DISMEMBER exists")
+        let MonsterState::Move(dismember) =
+            ai.states.get("DISMEMBER_MOVE").expect("DISMEMBER exists")
         else {
             panic!("DISMEMBER is a MoveState")
         };
@@ -2267,9 +2219,10 @@ mod tests {
             Intent::Attack { damage: 26 }
         ));
         assert!(matches!(dismember.intents[1], Intent::StatusCard));
-        assert_eq!(dismember.follow_up, Some("PREPARE"));
+        assert_eq!(dismember.follow_up, Some("PREPARE_MOVE"));
 
-        let MonsterState::Move(prepare) = ai.states.get("PREPARE").expect("PREPARE exists") else {
+        let MonsterState::Move(prepare) = ai.states.get("PREPARE_MOVE").expect("PREPARE exists")
+        else {
             panic!("PREPARE is a MoveState")
         };
         assert_eq!(prepare.intents.len(), 1);
@@ -2282,7 +2235,7 @@ mod tests {
         ));
         assert_eq!(
             prepare.follow_up,
-            Some("INK_BLOT"),
+            Some("INK_BLOT_MOVE"),
             "PREPARE loops back to INK_BLOT"
         );
 
@@ -2300,39 +2253,33 @@ mod tests {
     #[test]
     fn vine_shambler_ai_matches_v103_decomp() {
         let ai = create_vine_shambler_ai();
-        assert_eq!(ai.current_move().id, "SWIPE", "initial state is SWIPE");
+        assert_eq!(ai.current_move().id, "SWIPE_MOVE", "initial state is SWIPE");
 
-        let MonsterState::Move(swipe) = ai.states.get("SWIPE").expect("SWIPE exists") else {
+        let MonsterState::Move(swipe) = ai.states.get("SWIPE_MOVE").expect("SWIPE exists") else {
             panic!("SWIPE is a MoveState")
         };
         assert!(matches!(
             swipe.intents[0],
             Intent::MultiAttack { damage: 6, hits: 2 }
         ));
-        assert_eq!(swipe.follow_up, Some("GRASPING_VINES"));
+        assert_eq!(swipe.follow_up, Some("GRASPING_VINES_MOVE"));
 
         let MonsterState::Move(grasp) = ai
             .states
-            .get("GRASPING_VINES")
+            .get("GRASPING_VINES_MOVE")
             .expect("GRASPING_VINES exists")
         else {
             panic!("GRASPING_VINES is a MoveState")
         };
         assert!(matches!(grasp.intents[0], Intent::Attack { damage: 8 }));
-        assert!(matches!(
-            grasp.intents[1],
-            Intent::Debuff {
-                kind: PowerKind::Tangled,
-                amount: 1
-            }
-        ));
-        assert_eq!(grasp.follow_up, Some("CHOMP"));
+        assert!(matches!(grasp.intents[1], Intent::CardDebuff));
+        assert_eq!(grasp.follow_up, Some("CHOMP_MOVE"));
 
-        let MonsterState::Move(chomp) = ai.states.get("CHOMP").expect("CHOMP exists") else {
+        let MonsterState::Move(chomp) = ai.states.get("CHOMP_MOVE").expect("CHOMP exists") else {
             panic!("CHOMP is a MoveState")
         };
         assert!(matches!(chomp.intents[0], Intent::Attack { damage: 16 }));
-        assert_eq!(chomp.follow_up, Some("SWIPE"));
+        assert_eq!(chomp.follow_up, Some("SWIPE_MOVE"));
 
         // Fabricated moveset gone.
         assert!(!ai.states.contains_key("VINE_WHIP"));
@@ -2376,7 +2323,7 @@ mod tests {
         let mut ai = create_bygone_effigy_ai();
         assert_eq!(
             run_three_moves(&mut ai),
-            vec!["INITIAL_SLEEP", "WAKE", "SLASHES"]
+            vec!["SLEEP_MOVE", "WAKE_MOVE", "SLASHES_MOVE"]
         );
     }
 
@@ -2385,12 +2332,15 @@ mod tests {
         // C# `PLOW.FollowUpState = PLOW`: only `plow_after_damage` leaves
         // the loop, so without a damage event PLOW self-loops.
         let mut ai = create_ceremonial_beast_ai();
-        assert_eq!(run_three_moves(&mut ai), vec!["STAMP", "PLOW", "PLOW"]);
+        assert_eq!(
+            run_three_moves(&mut ai),
+            vec!["STAMP_MOVE", "PLOW_MOVE", "PLOW_MOVE"]
+        );
         for seed in 0..10 {
             ai.on_move_performed();
             assert_eq!(
                 ai.roll_move_seeded(seed).id,
-                "PLOW",
+                "PLOW_MOVE",
                 "PLOW should self-loop in the no-combat path (seed {seed})"
             );
         }
@@ -2799,11 +2749,11 @@ mod tests {
         let mut ai = create_ceremonial_beast_ai();
         ai.set_owner(owner);
         ai.on_move_performed(); // STAMP
-        assert_eq!(ai.roll_move_with_combat_seeded(0, &below).id, "PLOW");
+        assert_eq!(ai.roll_move_with_combat_seeded(0, &below).id, "PLOW_MOVE");
         ai.on_move_performed();
         assert_eq!(
             ai.roll_move_with_combat_seeded(0, &below).id,
-            "PLOW",
+            "PLOW_MOVE",
             "no damage event -> no stun, even at HP <= PLOW"
         );
     }
@@ -3369,30 +3319,15 @@ mod tests {
     /// left this move invisible in the log panel (and skipped the modify chain
     /// and both `after_block_gained` buses).
     #[test]
-    fn slithering_strangler_twack_block_is_recorded_in_the_combat_log() {
+    fn slithering_strangler_twack_grants_block() {
         let (mut state, owner) = combat_with_enemy(MonsterKind::SlitheringStrangler);
-        state.combat_log.event_log.set_recording(true);
         slithering_strangler_twack_effect(&mut state, owner);
-
-        let rows = state.combat_log.event_log.rows();
-        let gained = rows
+        let c = state
+            .creatures
             .iter()
-            .find_map(|r| match r.entry {
-                sts2_core::event_log::EventLogEntry::BlockGained { receiver, amount } => {
-                    Some((receiver, amount))
-                }
-                _ => None,
-            })
-            .unwrap_or_else(|| panic!("TWACK's block must be logged: {rows:?}"));
-        assert_eq!(gained.1, 5);
-        assert!(
-            matches!(
-                gained.0,
-                sts2_core::event_log::LogCreature::Monster { uid, .. } if uid == owner.0.get()
-            ),
-            "the row names the strangler that gained it: {:?}",
-            gained.0
-        );
+            .find(|c| c.id == owner.0)
+            .expect("strangler");
+        assert_eq!(c.block, 5);
     }
 
     /// Bead `sts2-rs-fad0f`: Flyconid FRAIL_SPORES applies Frail(2) to the

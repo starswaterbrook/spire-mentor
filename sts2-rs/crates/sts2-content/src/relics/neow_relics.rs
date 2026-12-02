@@ -243,10 +243,10 @@ fn listener_silken_tress_card_reward(rs: &mut RunState, cards: &mut Vec<Card>) -
     if rs.relic_counters.get(&RelicId::SilkenTress).copied() == Some(1) {
         return EffectResult::NotImplemented;
     }
-    let pool = crate::names::deck_card_spec_pool();
+    let pool = crate::cards::spec_index::deck_card_spec_pool();
     let version = rs.game_version;
     for card in cards.iter_mut() {
-        let Some(spec) = crate::names::find_deck_card_spec(&pool, card.card_id) else {
+        let Some(spec) = crate::cards::spec_index::find_deck_card_spec(&pool, card.card_id) else {
             continue;
         };
         // `glam.CanEnchant(card)` (`SilkenTress.cs:65`).

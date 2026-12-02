@@ -55,7 +55,7 @@ pub(crate) fn play_headbutt(state: &mut CombatState, target: Option<CreatureUid>
             source_pile: Some(sts2_core::cards::PileKind::Discard),
         });
     }
-    state.pending_choice = Some(sts2_core::PendingChoice {
+    state.open_hand_choice(sts2_core::PendingChoice {
         kind: sts2_core::ChoiceKind::PutBack,
         options,
         min_select: 1,

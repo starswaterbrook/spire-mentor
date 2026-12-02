@@ -106,7 +106,7 @@ pub fn deterministic_hash_code(text: &str) -> i32 {
 /// [`Rng::with_name`], counters) is UNCHANGED from v0.103.2 — only the generator
 /// underneath swapped, so RNG *stream order* is identical and only the bytes
 /// each draw yields differ.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct MegaRandom {
     s0: u64,
     s1: u64,
@@ -308,7 +308,7 @@ impl DotNetRandom {
 /// can observe `rng.counter()` for snapshot reproducibility and use
 /// `fast_forward_counter` to position a fresh copy at a known point in
 /// the sequence (used by `_map_point_type_counts` in the generator).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct Rng {
     /// The seed `MegaRandom` was initialised from (C# `Rng.Seed`). Always
     /// ≤ `u32::MAX` for a v0.107.1 stream (`uint` seeds); a v0.111.0 stream
@@ -431,6 +431,10 @@ impl Rng {
     #[must_use]
     pub const fn counter(&self) -> u32 {
         self.counter
+    }
+
+    pub const fn state_words(&self) -> [u64; 4] {
+        [self.base.s0, self.base.s1, self.base.s2, self.base.s3]
     }
 
     /// Advance the underlying sample stream `target_count - self.counter`

@@ -407,8 +407,7 @@ fn deal_damage_to_all_alive_enemies_counting_kills_inner(
 ///
 /// The Osty lives in `state.creatures` keyed by [`CreatureUid`] but is NOT a
 /// member of `enemy_uids`; the engine's `owner_of_listener` already classifies
-/// any non-player creature row as [`CreatureRef::Enemy`] (the `Ally(u8)` variant
-/// is reserved for true multiplayer allies in `state.allies`), so an
+/// any non-player creature row as [`CreatureRef::Enemy`], so an
 /// Osty-as-dealer is expressed as `Enemy(pet_uid)`. Routing the dealer this way
 /// means dealer-side modifiers read the Osty's powers (Strength, Calcify's
 /// `dealer is Osty` gate, …) and player-dealer-gated effects correctly do NOT
@@ -668,26 +667,6 @@ pub fn apply_truncated_zero_power_to_player(state: &mut CombatState, kind: Power
         skip_next_tick: false,
     });
     state.creatures[creature_idx].powers.push(PowerUid(new_id));
-    crate::coop::stamp_power_seat(state, new_id, kind);
-}
-
-/// Block a player card gives co-op teammate `ally` (`state.allies[ally]`):
-/// C# `CreatureCmd.GainBlock(cardPlay.Target, block, Move, cardPlay)` from an
-/// `AnyAlly` card. Runs the powered block pipeline with the teammate as the
-/// target, so the player's Dexterity applies (the card is theirs) and the
-/// player's own Frail does not. The teammate's powers are not simulated, so
-/// their Frail is not either. Returns the block gained.
-pub fn gain_block_ally(state: &mut CombatState, ally: u8, base: i32) -> i32 {
-    let ctx = BlockCtx {
-        target: CreatureRef::Ally(ally),
-        props: ValueProps::MOVE,
-        card_source: resolving_card_uid(state),
-    };
-    let gained = hooks::modify_block(state, base, &ctx).max(0);
-    if let Some(a) = state.allies.get_mut(usize::from(ally)) {
-        a.block += gained;
-    }
-    gained
 }
 
 /// Player block gain that is `Unpowered` (Frail-exempt). C# powers that
@@ -735,32 +714,13 @@ pub fn gain_block_player_with_props(state: &mut CombatState, base: i32, props: V
     if state.player.fool.is_some() {
         crate::fool::note_stretch_block(state, props, card_source);
     }
-    // C# `FastenPower.AfterModifyingBlockAmount` (`FastenPower.cs:39`) flashes
-    // unconditionally — it carries no target/props of its own, so (mirroring
-    // the established `AfterModifying*` precedent: `Effect::FlashPower`'s doc,
-    // `damage::flash_intangible_on_target`) it fires whenever the
-    // `ModifyBlockAdditive` pipeline runs for the owner, independent of
-    // whether Fasten's own additive guard (`is_powered` + Defend tag) applied.
     // `gain_block_player_with_props` is the single canonical chokepoint for
     // every player block gain (Move and Unpowered alike), so it is also the
     // one Rust site that matches C#'s call frequency for this hook.
-    if crate::event_log::armed(state) && state.player_power_amount(PowerKind::Fasten) > 0 {
-        crate::event_log::flash_player_power(state, PowerKind::Fasten);
-    }
     state.player.block = state.player.block.saturating_add(final_block);
     // Event log (C# `BlockGainedEntry`), post-modify-chain like C#. Zero /
     // negative grants record nothing, matching the `final_block > 0` gate the
     // `after_block_gained` dispatch below uses.
-    if final_block > 0 && crate::event_log::armed(state) {
-        let receiver = crate::event_log::LogCreature::Player(state.player.character);
-        crate::event_log::record(
-            state,
-            crate::event_log::EventLogEntry::BlockGained {
-                receiver,
-                amount: final_block,
-            },
-        );
-    }
     // Bead `sts2-rs-73up8` (d03 Phase-2 prereq): back-sync the legacy
     // player block into the mirror Creature row so the Phase-2
     // inversion (Creature as read source of truth) stays coherent.
@@ -995,8 +955,7 @@ pub const fn power_kind_is_instanced(kind: PowerKind) -> bool {
             | PowerKind::Flanking
             // C# `GuardedPower.IsInstanced => true`: one per Tank that gave
             // it, each halving a powered hit, so two Tanks quarter it. A
-            // merged stack halved once. Each instance leaves with its own
-            // Tank (`coop::drop_guarded_of`).
+            // merged stack halved once.
             | PowerKind::Guarded
             | PowerKind::Automation
             // v0.111.0 `CacophonyPower.InstanceType => Instanced` (decomp
@@ -1391,8 +1350,6 @@ fn apply_power_to_creature_inner(
     }
     let amount =
         pipe_power_amount_through_modify_chain(state, None, target_uid, kind, amount, cardless);
-    // C# `PowerCmd.Apply` scales some enemy powers by the player count.
-    let amount = crate::coop::scale_enemy_power(state, target_uid, kind, amount);
     if amount <= 0 {
         return;
     }
@@ -1416,18 +1373,6 @@ fn apply_power_to_creature_inner(
     // applier, so the row renders C#'s applier-less phrasing ("X received N
     // POWER") — see the applier-threaded twin in
     // `apply_power_to_creature_with_applier`.
-    if crate::event_log::armed(state) {
-        let receiver = crate::event_log::LogCreature::of_uid(state, target_uid);
-        crate::event_log::record(
-            state,
-            crate::event_log::EventLogEntry::PowerReceived {
-                applier: None,
-                receiver,
-                power: kind,
-                amount,
-            },
-        );
-    }
 
     // 1. If the creature already has an instance of this kind, stack into it.
     //
@@ -1451,19 +1396,8 @@ fn apply_power_to_creature_inner(
     // C# `PowerModel.IsInstanced` kinds skip the merge entirely — each
     // apply is a FRESH instance with its own amount/counter (see
     // [`power_kind_is_instanced`]).
-    // C# `InstancedPerApplier` kinds merge only into the instance the same
-    // player applied (`crate::coop::tracks_applier_seat`).
     let existing_uid = if power_kind_is_instanced(kind) {
         None
-    } else if crate::coop::tracks_applier_seat(kind) && crate::coop::has_seats(state) {
-        state.creatures[creature_idx]
-            .powers
-            .iter()
-            .copied()
-            .find(|&u| {
-                state.powers.get_by_id(u.0).is_some_and(|p| p.kind == kind)
-                    && crate::coop::applied_by_seated(state, u.0)
-            })
     } else {
         existing_power_uid_unioned(state, creature_idx, target_uid, kind)
     };
@@ -1540,7 +1474,6 @@ fn apply_power_to_creature_inner(
         skip_next_tick: arm_skip_next_tick(state, target_uid, kind),
     });
     state.creatures[creature_idx].powers.push(PowerUid(new_id));
-    crate::coop::stamp_power_seat(state, new_id, kind);
     fire_power_amount_observer_channels(
         state,
         None,
@@ -2217,8 +2150,6 @@ fn apply_power_to_creature_with_applier_inner(
     }
     let amount =
         pipe_power_amount_through_modify_chain(state, applier, target_uid, kind, amount, cardless);
-    // C# `PowerCmd.Apply` scales some enemy powers by the player count.
-    let amount = crate::coop::scale_enemy_power(state, target_uid, kind, amount);
     if amount <= 0 {
         return;
     }
@@ -2238,19 +2169,6 @@ fn apply_power_to_creature_with_applier_inner(
     // Event log (C# `PowerReceivedEntry`) — recorded exactly where C# records
     // it, past every gate the comment below enumerates, on the post-modify
     // amount.
-    if crate::event_log::armed(state) {
-        let receiver = crate::event_log::LogCreature::of_uid(state, target_uid);
-        let by = applier.map(|a| crate::event_log::LogCreature::of_uid(state, a));
-        crate::event_log::record(
-            state,
-            crate::event_log::EventLogEntry::PowerReceived {
-                applier: by,
-                receiver,
-                power: kind,
-                amount,
-            },
-        );
-    }
 
     // Necrobinder `DeathsDoor.cs` `WasDoomAppliedThisTurn` scans for a
     // `PowerReceivedEntry` with `Power is DoomPower && Applier == Owner.Creature`
@@ -2979,7 +2897,10 @@ pub fn play_discarded_sly(
         let _ = crate::combat_loop::auto_play_specific_card_from_discard(state, uid, false);
         if let Some(resume) = state.pending_autoplay_resume.as_mut() {
             let cont = crate::AutoPlayLoopCont {
-                resume_fn: resume_discarded_sly,
+                resume_fn: crate::continuation::AutoplayCallback::new(
+                    "continuation/discarded_sly",
+                    resume_discarded_sly,
+                ),
                 iters: 0,
                 uids: cards[i + 1..].iter().copied().collect(),
                 force_exhaust: false,
@@ -3014,7 +2935,7 @@ pub fn play_discarded_sly(
 
 /// Loop continuation for [`play_discarded_sly`]: the Sly cards not yet played
 /// and the discarding card's follow-up.
-fn resume_discarded_sly(state: &mut CombatState, cont: &crate::AutoPlayLoopCont) {
+pub(crate) fn resume_discarded_sly(state: &mut CombatState, cont: &crate::AutoPlayLoopCont) {
     play_discarded_sly(state, &cont.uids, cont.then);
 }
 
@@ -3292,20 +3213,12 @@ pub fn add_generated_card_to_draw_random(
         fire_card_generation_listeners(state, uid, PileKind::Draw, added_by_player);
         return;
     }
-    // Bead `sts2-rs-09x5n` (F2 `HiddenInfoMode::BeliefDraw`): under a
-    // deferred-draw-order pile there is no physical position for a random
-    // index to land in — fold the new uid into the canonical (uid-sorted)
-    // unknown segment instead, consuming no RNG.
-    if state.player.deferred_draw_order {
-        crate::cards::insert_into_unknown_sorted(&mut state.player, uid);
-    } else {
-        // C# `Rng.Shuffle.NextInt(Count + 1)` — inclusive `[0, len]` (len+1
-        // slots, a true append at `idx == len`). The read happens BEFORE the
-        // card is in the pile, so `len` is the pre-insert count.
-        let len = state.player.draw.len();
-        let idx = state.run_rng.shuffle.next_int(0, len as i32) as usize;
-        state.player.draw.insert(idx, uid);
-    }
+    // C# `Rng.Shuffle.NextInt(Count + 1)` — inclusive `[0, len]` (len+1
+    // slots, a true append at `idx == len`). The read happens BEFORE the
+    // card is in the pile, so `len` is the pre-insert count.
+    let len = state.player.draw.len();
+    let idx = state.run_rng.shuffle.next_int(0, len as i32) as usize;
+    state.player.draw.insert(idx, uid);
     fire_card_generation_listeners(state, uid, PileKind::Draw, added_by_player);
 }
 
@@ -3329,25 +3242,6 @@ pub fn fire_card_generation_listeners(
     // combat-generated card passes through, so it is also the one place that
     // sees a monster's inflicted Slimed / Wound — the move row above it says
     // "used Sticky Shot" and this says what that did.
-    if crate::event_log::armed(state) {
-        if let Some(card) = state.cards.get(uid.0.get() as usize - 1) {
-            let (card_id, upgraded) = (card.card_id, card.upgraded);
-            crate::event_log::record(
-                state,
-                crate::event_log::EventLogEntry::CardGenerated {
-                    card: card_id,
-                    upgraded,
-                    pile: match pile {
-                        PileKind::Draw => "draw",
-                        PileKind::Discard => "discard",
-                        PileKind::Hand => "hand",
-                        PileKind::Exhaust => "exhaust",
-                    },
-                    by_player: added_by_player,
-                },
-            );
-        }
-    }
     // C# `AddGeneratedCardsToCombat` records `History.CardGenerated(.., creator)`
     // (`CardPileCmd.cs:243`); Supermassive counts the entries whose
     // `Creator == Owner` (`Supermassive.cs:22-27`), so only player-created
@@ -3443,7 +3337,6 @@ pub(crate) fn fire_card_generated_for_combat_powers(
         }
     }
     fire_rocketpunch_free_on_status_generation(state, uid, added_by_player);
-    fire_soulbound_on_soul_generation(state, uid, added_by_player);
     match_generated_wither_to_aeonglass(state, uid);
 }
 
@@ -3504,56 +3397,6 @@ fn match_generated_wither_to_aeonglass(state: &mut CombatState, uid: CardUid) {
     }
 }
 
-/// v0.111.0 `SoulboundPower.AfterCardGeneratedForCombat`: when the player who
-/// put Soulbound on a teammate (`base.Applier`, [`crate::coop::CoopState::power_seat`])
-/// makes a Soul, the teammate gets `Amount` Souls of their own, each at a
-/// random spot in their draw pile (`CardPilePosition.Random`, one `Shuffle`
-/// read apiece). Holders in player order. Those Souls are the holder's own,
-/// spawned outside a card play, so they set off no Soulbound in turn (C#'s
-/// `IsAddingSoul` guard).
-fn fire_soulbound_on_soul_generation(state: &mut CombatState, uid: CardUid, added_by_player: bool) {
-    if !added_by_player
-        || !crate::coop::has_seats(state)
-        || state.cards.get(uid.0.get() as usize - 1).map(|c| c.card_id)
-            != Some(crate::cards::CardId::Soul)
-        || crate::coop::players_power_amount(state, crate::PowerKind::Soulbound) <= 0
-    {
-        return;
-    }
-    let creator = state.coop.seated;
-    crate::coop::each_other_player(state, |state| {
-        // A Soulbound read off the wire has no recorded applier: any other
-        // player's Soul counts (with two players, the only one it can be).
-        let applied_by_creator = |id| {
-            state
-                .coop
-                .power_seat
-                .iter()
-                .find(|(p, _)| *p == id)
-                .is_none_or(|(_, seat)| *seat == creator)
-        };
-        let amount: i32 = state
-            .player_power_uids()
-            .into_iter()
-            .filter_map(|p| state.powers.get_by_id(p.0))
-            .filter(|p| p.kind == crate::PowerKind::Soulbound && applied_by_creator(p.id))
-            .map(|p| p.amount)
-            .sum();
-        if amount <= 0 {
-            return;
-        }
-        crate::event_log::flash_player_power(state, crate::PowerKind::Soulbound);
-        let Some(factory) = crate::lookup_card_factory() else {
-            return;
-        };
-        for _ in 0..amount {
-            if let Some(soul) = factory(crate::cards::CardId::Soul, false) {
-                spawn_card_into_draw_pile_random(state, soul);
-            }
-        }
-    });
-}
-
 /// C# `ArsenalPower.AfterCardGeneratedForCombat`
 /// (`MegaCrit.Sts2.Core.Models.Powers/ArsenalPower.cs`): whenever a card is
 /// generated and added to combat BY THE PLAYER (`addedByPlayer && card.Owner ==
@@ -3587,7 +3430,6 @@ pub(crate) fn fire_arsenal_strength_on_card_generation(
     // return above is the WraithForm under-fire deviation (see
     // `hooks::after_side_turn_start`'s WraithForm arm): C# has no amount test,
     // but a Counter power at 0 is popped.
-    crate::event_log::flash_player_power(state, crate::PowerKind::Arsenal);
     // Grant the player `amount` Strength. Route through the canonical creature
     // surface when the mirror is set (so it stacks with relic/combat-start
     // grants), else the legacy player-power list — mirroring the content-side
@@ -3632,7 +3474,6 @@ pub(crate) fn fire_pillar_of_creation_block_on_card_generation(
     // `creator != null && creator.Creature == Owner` guard, immediately before
     // `CreatureCmd.GainBlock(Owner, Amount, Unpowered, null)`. The `block <= 0`
     // return above is the WraithForm under-fire deviation.
-    crate::event_log::flash_player_power(state, crate::PowerKind::PillarOfCreation);
     let _ = gain_block_player_unpowered(state, block);
 }
 
@@ -3674,7 +3515,6 @@ pub(crate) fn fire_smokestack_on_status_generation(
     // generated with the arena already dead still flashes, and the empty
     // `targets` collection below does not suppress it. The `amount <= 0` return
     // is the WraithForm under-fire deviation.
-    crate::event_log::flash_player_power(state, crate::PowerKind::Smokestack);
     let targets: smallvec::SmallVec<[CreatureUid; 4]> = state
         .enemy_uids
         .iter()
@@ -3737,7 +3577,6 @@ pub(crate) fn fire_trash_to_treasure_orbs_on_status_generation(
     // C# `Flash()` sits inside the same guard, ABOVE the channel loop, so it
     // fires once per generation and not once per orb. The `amount <= 0` return
     // is the WraithForm under-fire deviation shared with Smokestack.
-    crate::event_log::flash_player_power(state, crate::PowerKind::TrashToTreasure);
     for _ in 0..amount {
         let orb = crate::orbs::random_combat_orb(state);
         crate::orbs::channel_orb(state, orb);
@@ -4068,15 +3907,9 @@ pub fn spawn_card_into_draw_pile_random_position(
     // v0.111.0 values for a card minted on a v0.107.1-only path (GH #793).
     card.normalize_for_version(state.game_version);
     state.cards.push(card);
-    // Bead `sts2-rs-09x5n` (F2 `HiddenInfoMode::BeliefDraw`): see the
-    // matching gate in `spawn_card_into_draw_pile_random` above.
-    if state.player.deferred_draw_order {
-        crate::cards::insert_into_unknown_sorted(&mut state.player, uid);
-    } else {
-        let len = state.player.draw.len();
-        let idx = state.run_rng.shuffle.next_int(0, len as i32) as usize;
-        state.player.draw.insert(idx, uid);
-    }
+    let len = state.player.draw.len();
+    let idx = state.run_rng.shuffle.next_int(0, len as i32) as usize;
+    state.player.draw.insert(idx, uid);
     // Every caller passes `creator: Owner` (see below), so the generation counts
     // toward Supermassive — TeaOfDiscourtesy's Dazed and FuneraryMask's Souls
     // were missing from the tally (Regent full seeds 1401/2143/3222/3790/...).
@@ -4529,24 +4362,10 @@ pub fn move_card_to_pile(
         }
         PileKind::Draw => {
             if random_position && !state.player.draw.is_empty() {
-                // Bead `sts2-rs-09x5n` (F2 `HiddenInfoMode::BeliefDraw`):
-                // under a deferred-draw-order pile a raw physical-index
-                // insert would break the pins + sorted-unknown-middle layout
-                // `cards::pop_next_card`'s index arithmetic assumes — fold
-                // the card into the canonical (uid-sorted) unknown segment
-                // instead, consuming no RNG (a random position inside an
-                // order-unobserved region is unobservable). Note this branch
-                // reads `combat_card_selection` (a Python-pin shape), NOT
-                // the gh#181 `Shuffle`-stream family — the non-deferred
-                // behavior below stays byte-identical.
-                if state.player.deferred_draw_order {
-                    crate::cards::insert_into_unknown_sorted(&mut state.player, uid);
-                } else {
-                    let len = state.player.draw.len();
-                    // Inclusive [0, len] — len+1 possible slots (true append).
-                    let idx = state.run_rng.combat_card_selection.next_int(0, len as i32) as usize;
-                    state.player.draw.insert(idx, uid);
-                }
+                let len = state.player.draw.len();
+                // Inclusive [0, len] — len+1 possible slots (true append).
+                let idx = state.run_rng.combat_card_selection.next_int(0, len as i32) as usize;
+                state.player.draw.insert(idx, uid);
             } else {
                 state.player.draw.insert(0, uid);
             }
@@ -4886,6 +4705,7 @@ fn registry() -> &'static RwLock<BTreeMap<CardId, PlayCardFn>> {
 
 /// Register a single handler. Overwrites any previous entry for `card_id`.
 pub fn register(card_id: CardId, handler: PlayCardFn) {
+    let _catalog_write = crate::causal::catalog_write();
     let mut guard = registry().write().expect("dispatch registry poisoned");
     guard.insert(card_id, handler);
     PLAY_TABLE.invalidate();
@@ -4893,6 +4713,7 @@ pub fn register(card_id: CardId, handler: PlayCardFn) {
 
 /// Register many handlers in one go. Downstream beads use this per-pool.
 pub fn register_many(entries: &[(CardId, PlayCardFn)]) {
+    let _catalog_write = crate::causal::catalog_write();
     let mut guard = registry().write().expect("dispatch registry poisoned");
     for &(id, f) in entries {
         guard.insert(id, f);
@@ -5212,11 +5033,13 @@ static EXHAUST_SET: CardIdSet = CardIdSet::new();
 
 /// Mark `card_id` as having the `EXHAUST` keyword. Idempotent.
 pub fn register_card_exhausts(card_id: CardId) {
+    let _catalog_write = crate::causal::catalog_write();
     EXHAUST_SET.insert(card_id);
 }
 
 /// Mark every entry in `ids` as having the `EXHAUST` keyword.
 pub fn register_many_exhausts(ids: &[CardId]) {
+    let _catalog_write = crate::causal::catalog_write();
     for &id in ids {
         EXHAUST_SET.insert(id);
     }
@@ -5254,11 +5077,13 @@ static ETHEREAL_SET: CardIdSet = CardIdSet::new();
 
 /// Mark `card_id` as having the `ETHEREAL` keyword. Idempotent.
 pub fn register_card_ethereal(card_id: CardId) {
+    let _catalog_write = crate::causal::catalog_write();
     ETHEREAL_SET.insert(card_id);
 }
 
 /// Mark every entry in `ids` as having the `ETHEREAL` keyword.
 pub fn register_many_ethereal(ids: &[CardId]) {
+    let _catalog_write = crate::causal::catalog_write();
     for &id in ids {
         ETHEREAL_SET.insert(id);
     }
@@ -5289,6 +5114,7 @@ static UNPLAYABLE_SET: CardIdSet = CardIdSet::new();
 
 /// Mark `card_id` as having the `UNPLAYABLE` keyword. Idempotent.
 pub fn register_card_unplayable(card_id: CardId) {
+    let _catalog_write = crate::causal::catalog_write();
     UNPLAYABLE_SET.insert(card_id);
 }
 
@@ -5312,6 +5138,7 @@ static INNATE_SET: CardIdSet = CardIdSet::new();
 
 /// Mark `card_id` as having the `INNATE` keyword. Idempotent.
 pub fn register_card_innate(card_id: CardId) {
+    let _catalog_write = crate::causal::catalog_write();
     INNATE_SET.insert(card_id);
 }
 
@@ -5336,6 +5163,7 @@ static RETAIN_SET: CardIdSet = CardIdSet::new();
 
 /// Mark `card_id` as having the `RETAIN` keyword. Idempotent.
 pub fn register_card_retain(card_id: CardId) {
+    let _catalog_write = crate::causal::catalog_write();
     RETAIN_SET.insert(card_id);
 }
 
@@ -5357,6 +5185,7 @@ static SLY_SET: CardIdSet = CardIdSet::new();
 
 /// Mark `card_id` as having the `SLY` keyword. Idempotent.
 pub fn register_card_sly(card_id: CardId) {
+    let _catalog_write = crate::causal::catalog_write();
     SLY_SET.insert(card_id);
 }
 
@@ -5674,6 +5503,7 @@ fn late_registry() -> &'static RwLock<BTreeMap<CardId, LateEffectFn>> {
 /// Register a single late-effect handler. Overwrites any previous
 /// entry for `card_id`.
 pub fn register_late_effect(card_id: CardId, handler: LateEffectFn) {
+    let _catalog_write = crate::causal::catalog_write();
     let mut guard = late_registry()
         .write()
         .expect("late-effect registry poisoned");
@@ -5685,6 +5515,7 @@ pub fn register_late_effect(card_id: CardId, handler: LateEffectFn) {
 
 /// Register many late-effect handlers in one go.
 pub fn register_many_late_effects(entries: &[(CardId, LateEffectFn)]) {
+    let _catalog_write = crate::causal::catalog_write();
     let mut guard = late_registry()
         .write()
         .expect("late-effect registry poisoned");
@@ -5924,6 +5755,7 @@ static CHARACTER_CARD_SAMPLER: OnceLock<CharacterCardSamplerFn> = OnceLock::new(
 /// semantics; the trampoline is content-static and never changes
 /// across a process).
 pub fn register_character_card_sampler(f: CharacterCardSamplerFn) {
+    let _catalog_write = crate::causal::catalog_write();
     let _ = CHARACTER_CARD_SAMPLER.set(f);
 }
 
@@ -5973,6 +5805,7 @@ static CHARACTER_CARD_REPLACEMENT_SAMPLER: OnceLock<CharacterCardReplacementSamp
 /// Register the content-side with-replacement sampler trampoline.
 /// Idempotent — matches [`register_character_card_sampler`] semantics.
 pub fn register_character_card_replacement_sampler(f: CharacterCardReplacementSamplerFn) {
+    let _catalog_write = crate::causal::catalog_write();
     let _ = CHARACTER_CARD_REPLACEMENT_SAMPLER.set(f);
 }
 
@@ -6009,6 +5842,7 @@ static TRANSFORM_TO_RANDOM: OnceLock<TransformToRandomFn> = OnceLock::new();
 
 /// Register the content-side transform-to-random trampoline. Idempotent.
 pub fn register_transform_to_random(f: TransformToRandomFn) {
+    let _catalog_write = crate::causal::catalog_write();
     let _ = TRANSFORM_TO_RANDOM.set(f);
 }
 
@@ -6052,6 +5886,7 @@ static FORGE: OnceLock<ForgeFn> = OnceLock::new();
 
 /// Register the content-side forge trampoline. Idempotent.
 pub fn register_forge(f: ForgeFn) {
+    let _catalog_write = crate::causal::catalog_write();
     let _ = FORGE.set(f);
 }
 
@@ -6093,11 +5928,13 @@ static PLAYER_GOLD_SPEND: OnceLock<PlayerGoldSpendFn> = OnceLock::new();
 
 /// Register the gold-read accessor. Idempotent.
 pub fn register_player_gold_read(f: PlayerGoldReadFn) {
+    let _catalog_write = crate::causal::catalog_write();
     let _ = PLAYER_GOLD_READ.set(f);
 }
 
 /// Register the gold-spend accessor. Idempotent.
 pub fn register_player_gold_spend(f: PlayerGoldSpendFn) {
+    let _catalog_write = crate::causal::catalog_write();
     let _ = PLAYER_GOLD_SPEND.set(f);
 }
 
@@ -6165,6 +6002,7 @@ static PLAYER_GOLD_GAIN: OnceLock<PlayerGoldGainFn> = OnceLock::new();
 
 /// Register the gold-gain accessor. Idempotent.
 pub fn register_player_gold_gain(f: PlayerGoldGainFn) {
+    let _catalog_write = crate::causal::catalog_write();
     let _ = PLAYER_GOLD_GAIN.set(f);
 }
 
@@ -6246,6 +6084,7 @@ static CHARACTER_ETHEREAL_CARD_SAMPLER: OnceLock<CharacterEtherealCardSamplerFn>
 /// Register the content-side ethereal-card sampler. Idempotent —
 /// matches `CharacterCardSamplerFn` semantics.
 pub fn register_character_ethereal_card_sampler(f: CharacterEtherealCardSamplerFn) {
+    let _catalog_write = crate::causal::catalog_write();
     let _ = CHARACTER_ETHEREAL_CARD_SAMPLER.set(f);
 }
 
@@ -6286,6 +6125,7 @@ static CHARACTER_COMMON_CARD_SAMPLER: OnceLock<CharacterCommonCardSamplerFn> = O
 /// Register the content-side Common-rarity sampler. Idempotent — matches
 /// [`register_character_card_sampler`] semantics.
 pub fn register_character_common_card_sampler(f: CharacterCommonCardSamplerFn) {
+    let _catalog_write = crate::causal::catalog_write();
     let _ = CHARACTER_COMMON_CARD_SAMPLER.set(f);
 }
 
@@ -6324,6 +6164,7 @@ static COLORLESS_CARD_SAMPLER: OnceLock<ColorlessCardSamplerFn> = OnceLock::new(
 
 /// Register the content-side colorless-card sampler. Idempotent.
 pub fn register_colorless_card_sampler(f: ColorlessCardSamplerFn) {
+    let _catalog_write = crate::causal::catalog_write();
     let _ = COLORLESS_CARD_SAMPLER.set(f);
 }
 
@@ -6351,6 +6192,7 @@ static DISTINCT_COLORLESS_CARD_SAMPLER: OnceLock<ColorlessCardSamplerFn> = OnceL
 /// whole-pool `UnstableShuffle` then take `count`), as opposed to the
 /// with-replacement `GetForCombat` sampler above.
 pub fn register_distinct_colorless_card_sampler(f: ColorlessCardSamplerFn) {
+    let _catalog_write = crate::causal::catalog_write();
     let _ = DISTINCT_COLORLESS_CARD_SAMPLER.set(f);
 }
 
@@ -6456,6 +6298,9 @@ pub fn install_default_registry() {
 
 /// Idempotent alias for [`install_default_registry`]. Convenient for tests.
 pub fn ensure_installed() {
+    if crate::causal::catalog_sealed() {
+        return;
+    }
     install_default_registry();
 }
 
@@ -8444,83 +8289,6 @@ mod tests {
         assert_eq!(pos1, pos2, "RNG must be deterministic across runs");
     }
 
-    /// Bead `sts2-rs-09x5n` (F2 `HiddenInfoMode::BeliefDraw`): the
-    /// Draw+random_position branch must respect the deferred-draw-order
-    /// layout invariant (pins at their declared slots, unknown middle
-    /// uid-sorted) instead of inserting at a raw physical index that
-    /// could land INSIDE the pinned_top block or break the sorted
-    /// middle — and it must consume NO RNG (a random position inside an
-    /// order-unobserved region is unobservable).
-    #[test]
-    fn move_card_to_draw_random_position_respects_deferred_order_layout() {
-        let mut state = CombatState {
-            rng: crate::dotnet_rng::Rng::new(0_i32),
-            ..Default::default()
-        };
-        // 4 anchor cards in draw, then pin first-to-top / last-to-bottom.
-        let mut anchors = Vec::with_capacity(4);
-        for _ in 0..4 {
-            anchors.push(spawn_card_into_pile(
-                &mut state,
-                placeholder_card(crate::cards::CardId::Shiv),
-                PileKind::Draw,
-            ));
-        }
-        let top = anchors[0];
-        let bottom = anchors[3];
-        crate::cards::pin_top(&mut state.player, top);
-        crate::cards::pin_bottom(&mut state.player, bottom);
-        // Emulate a BeliefDraw search state: flag set + canonical layout
-        // (what belief_root / a flag-gated shuffle would have produced).
-        state.player.deferred_draw_order = true;
-        let mut setup_rng = crate::dotnet_rng::Rng::new(1);
-        crate::cards::shuffle(&mut state.player, &mut setup_rng);
-
-        let u = spawn_card_into_pile(
-            &mut state,
-            placeholder_card(crate::cards::CardId::Burn),
-            PileKind::Discard,
-        );
-        let ccs_before = state.run_rng.combat_card_selection.counter();
-        let shuf_before = state.run_rng.shuffle.counter();
-        let src = move_card_to_pile(&mut state, u, PileKind::Draw, true);
-        assert_eq!(src, Some(PileKind::Discard));
-        assert_eq!(
-            state.run_rng.combat_card_selection.counter(),
-            ccs_before,
-            "deferred insert must NOT read combat_card_selection"
-        );
-        assert_eq!(
-            state.run_rng.shuffle.counter(),
-            shuf_before,
-            "deferred insert must NOT read the shuffle stream either"
-        );
-
-        // Layout invariant intact: pins at their slots, middle sorted.
-        assert_eq!(state.player.draw.first().copied(), Some(top));
-        assert_eq!(state.player.draw.last().copied(), Some(bottom));
-        let middle = &state.player.draw[1..state.player.draw.len() - 1];
-        assert!(middle.contains(&u), "moved card landed in the middle");
-        assert!(
-            middle.windows(2).all(|w| w[0] < w[1]),
-            "unknown middle must stay uid-sorted after the insert: {middle:?}"
-        );
-
-        // pop_next_card drains the whole pile without panicking, pins in
-        // the right order (top first, bottom last).
-        let mut rng = crate::dotnet_rng::Rng::new(7);
-        let n = state.player.draw.len();
-        let mut drawn = Vec::with_capacity(n);
-        for _ in 0..n {
-            let uid = crate::cards::pop_next_card(&mut state.player, &mut rng);
-            crate::cards::unpin(&mut state.player, uid);
-            drawn.push(uid);
-        }
-        assert!(state.player.draw.is_empty());
-        assert_eq!(drawn.first().copied(), Some(top));
-        assert_eq!(drawn.last().copied(), Some(bottom));
-    }
-
     #[test]
     fn exhaust_card_uid_relocates_from_hand_and_dual_fires() {
         use crate::relic_effects::{
@@ -9570,10 +9338,9 @@ mod tests {
     /// every other generation path writes (#1105), and still bumps the
     /// Supermassive tally once per card.
     #[test]
-    fn route_generated_into_hand_logs_card_generated() {
+    fn route_generated_into_hand_bumps_generated_tally() {
         let mut state = CombatState::default();
         state.player.current_hp = 80;
-        state.combat_log.event_log.set_recording(true);
         let card_uid = CardUid::new(1).expect("nz");
         state.cards.push(crate::cards::Card {
             uid: card_uid,
@@ -9584,24 +9351,7 @@ mod tests {
         route_generated_into_hand(&mut state, &[card_uid]);
 
         assert_eq!(state.player.generated_cards_this_combat, 1);
-        let generated = state
-            .combat_log
-            .event_log
-            .rows()
-            .iter()
-            .filter(|r| {
-                matches!(
-                    r.entry,
-                    crate::event_log::EventLogEntry::CardGenerated {
-                        card: crate::cards::CardId::Shiv,
-                        pile: "hand",
-                        by_player: true,
-                        ..
-                    }
-                )
-            })
-            .count();
-        assert_eq!(generated, 1);
+        assert_eq!(state.player.hand.as_slice(), &[card_uid]);
     }
 
     /// `spawn_card_into_hand_with_origin(.., true)` must fire `ArsenalPower`'s

@@ -25,7 +25,7 @@ use crate::RelicId;
 /// Closed enum of every relic that can appear in a Neow offer.
 /// Mirrors the C# pool at `Neow.cs:67-103`. Every variant resolves to a
 /// first-class [`RelicId`] via [`Self::to_relic_id`] (W9a-e).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, sts2env_derive::CausalHash)]
 pub enum NeowRelic {
     // ── Positive base pool (v0.107.1 Neow.cs:66-82) ───────────────────
     ArcaneScroll,
@@ -202,7 +202,7 @@ impl NeowRelic {
 /// curse. Mirrors C# `Neow.GenerateInitialOptions` return shape
 /// (`[positive_1, positive_2, cursed]` — the curse is always the third
 /// option in the UI).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct NeowOffers {
     pub positive_1: NeowRelic,
     pub positive_2: NeowRelic,

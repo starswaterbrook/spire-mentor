@@ -3,22 +3,11 @@ use super::prelude::*;
 
 /// Largesse (Regent, `AnyAlly`): a colorless card, upgraded with Largesse,
 /// into the target teammate's hand (v0.111.0 `Largesse.cs`).
-pub(crate) fn play_largesse(state: &mut CombatState, _t: Option<CreatureUid>) -> EffectResult {
-    // C# `CardFactory.GetDistinctForCombat(target, ColorlessCardPool, 1,
-    // CombatCardGeneration)`, upgraded with Largesse, into the teammate's hand.
-    // The run's generation stream is shared, so the roll is the same whoever
-    // is seated.
-    let upgraded = current_card_upgraded(state);
-    sts2_core::coop::with_card_target(state, |state| {
-        let ids = crate::cards::colorless::distinct_colorless_combat_ids(state, 1);
-        let card = ids
-            .first()
-            .and_then(|&id| crate::cards::spec_index::card_pod_from_id(id, upgraded));
-        if let Some(card) = card {
-            // `addedByPlayer` is the Largesse player, who is not seated.
-            card_effects::spawn_card_into_pile_with_origin(state, card, PileKind::Hand, false);
-        }
-    });
+pub(crate) fn play_largesse(
+    _state: &mut CombatState,
+    _t: Option<CreatureUid>,
+) -> EffectResult {
+    // AnyAlly — unplayable in solo.
     EffectResult::Resolved
 }
 

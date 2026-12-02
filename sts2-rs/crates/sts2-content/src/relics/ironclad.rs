@@ -17,17 +17,6 @@ use crate::relics::{RelicEffect, RelicRarity, RelicSpec};
 /// at end of combat (after victory). Mirrors Python class
 /// `BurningBlood` at `sts2_env/relics/starter.py:25-33`:
 ///
-/// ```python
-/// class BurningBlood(RelicInstance):
-///     relic_id = RelicId.BURNING_BLOOD
-///     rarity = RelicRarity.STARTER
-///     pool = RelicPool.IRONCLAD
-///     HEAL = 6
-///     def after_combat_victory(self, owner, combat):
-///         if owner.current_hp > 0:
-///             owner.heal(self.HEAL)
-/// ```
-///
 /// The `pool = RelicPool.IRONCLAD` field is not yet modelled here;
 /// it is run-builder bookkeeping that Phase 7 will surface when
 /// pool-restricted random rolls land. The `if owner.current_hp > 0`

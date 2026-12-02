@@ -106,9 +106,9 @@ fn wriggle_effect(state: &mut CombatState, owner: sts2_core::CreatureUid) {
     use sts2_core::card_effects::PileKind;
     // Co-op: every player the move targets gets one (GH #989), as in the
     // act-2 Wriggler's copy of this move.
-    sts2_core::coop::each_player(state, |state| {
+    if !state.is_over {
         let _ = crate::cards::status::spawn_infection(state, PileKind::Discard);
-    });
+    }
     sts2_core::card_effects::apply_power_to_creature(state, owner, PowerKind::Strength, 2);
 }
 

@@ -522,27 +522,13 @@ pub(crate) fn fight_pool(
     state: &CombatState,
     character: sts2_core::potions::CharacterId,
 ) -> &'static [CardSpec] {
-    use crate::cards::pool_order::{coop_combat_pool, is_multiplayer, Pool};
-    if is_multiplayer(state) {
-        coop_combat_pool(Pool::Character(character), state.game_version)
-    } else {
-        combat_generatable_pool_in(character, state.game_version)
-    }
+    combat_generatable_pool_in(character, state.game_version)
 }
 
 /// The colorless generation pool in THIS fight, as ids:
-/// [`colorless_combat_generatable_card_ids`] solo, its co-op counterpart with
-/// teammates (see [`fight_pool`]).
+/// [`colorless_combat_generatable_card_ids`].
 pub(crate) fn fight_colorless_ids(state: &CombatState) -> SmallVec<[CardId; 72]> {
-    use crate::cards::pool_order::{coop_combat_pool, is_multiplayer, Pool};
-    if is_multiplayer(state) {
-        coop_combat_pool(Pool::Colorless, state.game_version)
-            .iter()
-            .map(|s| s.id)
-            .collect()
-    } else {
-        colorless_combat_generatable_ids_in(state.game_version)
-    }
+    colorless_combat_generatable_ids_in(state.game_version)
 }
 
 /// [`colorless_combat_generatable_card_ids`] in game build `version`:
@@ -1253,30 +1239,8 @@ pub(crate) fn distinct_cross_character_attack_ids(
     }
 
     let own = state.player.character;
-    let coop = crate::cards::pool_order::is_multiplayer(state);
     let mut pool: SmallVec<[CardId; 128]> = SmallVec::new();
-    if coop {
-        // Co-op (GH #991): the other characters' co-op pools, in the same
-        // `ModelDb.AllCharacters` order.
-        use crate::cards::pool_order::{coop_combat_pool, Pool};
-        for ch in [
-            CharacterId::Ironclad,
-            CharacterId::Silent,
-            CharacterId::Regent,
-            CharacterId::Necrobinder,
-            CharacterId::Defect,
-        ] {
-            if Some(ch) == own {
-                continue;
-            }
-            pool.extend(
-                coop_combat_pool(Pool::Character(ch), state.game_version)
-                    .iter()
-                    .filter(|s| s.card_type == sts2_core::cards::CardType::Attack)
-                    .map(|s| s.id),
-            );
-        }
-    } else if own != Some(CharacterId::Ironclad) {
+    if own != Some(CharacterId::Ironclad) {
         for s in crate::cards::ironclad::specs::ironclad_combat_generatable_specs() {
             if eligible(&s) {
                 pool.push(s.id);
@@ -1290,7 +1254,7 @@ pub(crate) fn distinct_cross_character_attack_ids(
         (CharacterId::Defect, DEFECT_SPECS),
     ];
     for (ch, slice) in slices {
-        if coop || Some(ch) == own {
+        if Some(ch) == own {
             continue;
         }
         for f in slice {
@@ -1302,8 +1266,7 @@ pub(crate) fn distinct_cross_character_attack_ids(
     }
     // v0.113.0: `ModelDb.AllCharacters` gains The Fool LAST, and with every
     // character unlocked its pool joins `CharacterCardPools`.
-    if !coop
-        && own != Some(CharacterId::Fool)
+    if own != Some(CharacterId::Fool)
         && state.game_version >= sts2_core::GameVersion::V0_113_0
     {
         for f in crate::cards::fool_pool::FOOL_SPECS {
@@ -1367,16 +1330,6 @@ pub(crate) fn distinct_jack_of_all_trades_ids(
     count: usize,
 ) -> SmallVec<[CardId; 4]> {
     distinct_colorless_ids_except(state, count, Some(CardId::JackOfAllTrades))
-}
-
-/// `count` distinct cards of the whole combat-generatable colorless pool,
-/// C# `CardFactory.GetDistinctForCombat(player, ColorlessCardPool…, count,
-/// Rng.CombatCardGeneration)` with no filter: Largesse.
-pub(crate) fn distinct_colorless_combat_ids(
-    state: &mut CombatState,
-    count: usize,
-) -> SmallVec<[CardId; 4]> {
-    distinct_colorless_ids_except(state, count, None)
 }
 
 fn distinct_colorless_ids_except(

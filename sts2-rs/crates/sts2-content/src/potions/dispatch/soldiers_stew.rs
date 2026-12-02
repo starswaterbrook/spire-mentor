@@ -11,7 +11,7 @@ use super::prelude::*;
 pub(crate) fn drink_soldiers_stew(state: &mut CombatState, _target: Option<u8>) -> EffectResult {
     use sts2_core::cards::CardTag;
     let mut targets: smallvec::SmallVec<[sts2_core::CardUid; 16]> = smallvec::SmallVec::new();
-    let mut scan = |pile: &[sts2_core::CardUid], cards: &[sts2_core::cards::Card]| {
+    let mut scan = |pile: &[sts2_core::CardUid], cards: &sts2_core::CardStore| {
         for &uid in pile {
             let idx = uid.0.get() as usize - 1;
             if let Some(card) = cards.get(idx) {
@@ -27,11 +27,11 @@ pub(crate) fn drink_soldiers_stew(state: &mut CombatState, _target: Option<u8>) 
     // PlayPile]`. The prior scan dropped exhaust + play piles, so
     // Strikes exhausted before drinking (Havoc, Corpse Explosion,
     // status-cascade) silently missed the +1 BaseReplayCount bump.
-    scan(state.player.hand.as_slice(), state.cards.as_slice());
-    scan(state.player.draw.as_slice(), state.cards.as_slice());
-    scan(state.player.discard.as_slice(), state.cards.as_slice());
-    scan(state.player.exhaust.as_slice(), state.cards.as_slice());
-    scan(state.player.play.as_slice(), state.cards.as_slice());
+    scan(state.player.hand.as_slice(), &state.cards);
+    scan(state.player.draw.as_slice(), &state.cards);
+    scan(state.player.discard.as_slice(), &state.cards);
+    scan(state.player.exhaust.as_slice(), &state.cards);
+    scan(state.player.play.as_slice(), &state.cards);
     // Bead `sts2-rs-6ynt.8.4` landed `Card.base_replay_count: i32`;
     // this loop now actually increments the per-instance counter,
     // matching the Python pin's `if hasattr(card, "base_replay_count"):

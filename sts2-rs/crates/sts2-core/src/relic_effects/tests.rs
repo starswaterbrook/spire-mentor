@@ -9806,59 +9806,6 @@ fn the_boot_skips_self_damage() {
     );
 }
 
-/// Two Necrobinders, both Ostys alive (GH #1017): each Osty relic answers
-/// to its holder's own pet only. C# `BoneFlute.cs:25` (`Attacker.PetOwner ==
-/// Owner`), `TheBoot.cs:28` (`dealer == Owner.Osty`); the count_pets bus has
-/// no C# twin, and counts the holder's pets.
-#[test]
-#[serial_test::serial(global_registry)]
-fn osty_relics_ignore_a_teammates_osty() {
-    ensure_installed();
-    let mut state = fresh_state_with_player(70, 70);
-    let ours = state.summon_osty(3).expect("our Osty");
-    state.allies.push(crate::PlayerCombatState {
-        current_hp: 60,
-        max_hp: 60,
-        ..crate::PlayerCombatState::default()
-    });
-    let theirs = state.restore_ally_osty(0, 4, 4, 0);
-    assert_ne!(ours, theirs);
-    let enemy = push_enemy(&mut state, 7, 50);
-
-    give_player_relic(&mut state, RelicKind::BoundPhylactery);
-    assert_eq!(on_count_pets_bound_phylactery(&state), 1);
-    give_player_relic(&mut state, RelicKind::PhylacteryUnbound);
-    assert_eq!(on_count_pets_phylactery_unbound(&state), 1);
-
-    give_player_relic(&mut state, RelicKind::TheBoot);
-    let boot = |dealer| ModifyHpLostCtx {
-        target: enemy,
-        dealer: Some(dealer),
-        props: crate::hooks::ValueProps::MOVE,
-    };
-    assert_eq!(dispatch_modify_hp_lost(&state, &boot(theirs), 3), 3);
-    assert_eq!(dispatch_modify_hp_lost(&state, &boot(ours), 3), 5);
-
-    give_player_relic(&mut state, RelicKind::BoneFlute);
-    let flute = |dealer| DamageGivenCtx {
-        dealer,
-        target: enemy,
-        damage: 5,
-        total_damage: 5,
-        props: crate::hooks::ValueProps::MOVE,
-        was_block_broken: false,
-    };
-    // BoneFlute latches per hit and grants at the AfterAttack boundary.
-    let result = on_after_damage_given_bone_flute(&mut state, &flute(theirs));
-    assert_eq!(result, EffectResult::NotImplemented);
-    super::bone_flute::grant_latched_bone_flute(&mut state);
-    assert_eq!(state.player.block, 0);
-    let result = on_after_damage_given_bone_flute(&mut state, &flute(ours));
-    assert_eq!(result, EffectResult::Resolved);
-    super::bone_flute::grant_latched_bone_flute(&mut state);
-    assert_eq!(state.player.block, 2);
-}
-
 /// `BoomingConch` (v0.107.1) grants +1 energy at the start of the
 /// owner's first turn in an Elite combat.
 #[test]

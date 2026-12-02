@@ -42,6 +42,7 @@ fn registry() -> &'static RwLock<BTreeMap<PowerKind, EnemyDeathFn>> {
 
 /// Register a single handler. Overwrites any previous entry.
 pub fn register(kind: PowerKind, handler: EnemyDeathFn) {
+    let _catalog_write = crate::causal::catalog_write();
     registry()
         .write()
         .expect("enemy-death dispatch registry poisoned")
@@ -50,6 +51,7 @@ pub fn register(kind: PowerKind, handler: EnemyDeathFn) {
 
 /// Register many handlers in one go.
 pub fn register_many(entries: &[(PowerKind, EnemyDeathFn)]) {
+    let _catalog_write = crate::causal::catalog_write();
     let mut guard = registry()
         .write()
         .expect("enemy-death dispatch registry poisoned");
@@ -95,6 +97,7 @@ fn after_kill_registry() -> &'static RwLock<BTreeMap<PowerKind, EnemyDeathFn>> {
 /// Register the kill-tail handler for a death power whose [`EnemyDeathFn`]
 /// fired. Overwrites any previous entry. See [`finish_kill`].
 pub fn register_after_kill(kind: PowerKind, handler: EnemyDeathFn) {
+    let _catalog_write = crate::causal::catalog_write();
     after_kill_registry()
         .write()
         .expect("enemy-death after-kill registry poisoned")

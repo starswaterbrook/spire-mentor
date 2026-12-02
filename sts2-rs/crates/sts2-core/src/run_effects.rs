@@ -138,6 +138,7 @@ macro_rules! run_hook_channel {
 
         #[doc = concat!("Register a single handler for the `", stringify!($fn_alias), "` channel.")]
         pub fn $register_fn(relic_id: RelicId, handler: $fn_alias) {
+            let _catalog_write = crate::causal::catalog_write();
             $registry_fn()
                 .write()
                 .expect("run_effects hook registry poisoned")
@@ -146,6 +147,7 @@ macro_rules! run_hook_channel {
 
         #[doc = concat!("Register many handlers for the `", stringify!($fn_alias), "` channel.")]
         pub fn $register_many_fn(entries: &[(RelicId, $fn_alias)]) {
+            let _catalog_write = crate::causal::catalog_write();
             let mut guard = $registry_fn()
                 .write()
                 .expect("run_effects hook registry poisoned");
@@ -286,13 +288,6 @@ pub fn dispatch_after_room_entered(run_state: &mut RunState, room_type: RoomType
 // Python `RelicInstance.should_generate_treasure(owner) -> bool | None`
 // (`sts2-rl-agent@01c094d:sts2_env/relics/base.py:923`) and the
 // dispatch site at `run_manager._enter_room` (`run_manager.py:792-796`):
-//
-// ```python
-// should_skip_treasure = any(
-//     relic.should_generate_treasure(self._run_state.player) is False
-//     for relic in self._run_state.player.get_relic_objects()
-// )
-// ```
 //
 // Semantics: the Python hook returns `None` (abstain) or a `bool` —
 // the room-driver only skips treasure if ANY relic returns `False`.
@@ -556,15 +551,6 @@ pub fn dispatch_after_combat_end(run_state: &mut RunState) -> EffectResult {
 /// `01c094d`. The only consumer at this pin is
 /// `SwordOfStone.after_combat_victory` (Python
 /// `sts2-rl-agent@01c094d:sts2_env/relics/event_reward.py`):
-///
-/// ```python
-/// class SwordOfStone(EventRewardRelic):
-///     def after_combat_victory(self, owner, combat):
-///         if combat.is_elite:
-///             self.counter -= 1
-///             if self.counter <= 0:
-///                 owner.run_state.transform_relic(self, SwordOfJade)
-/// ```
 ///
 /// So the ctx carries just `is_elite` — the same predicate the
 /// combat-side `state.is_elite()` accessor returns. Future
@@ -2599,7 +2585,7 @@ mod tests {
     /// `should_gain_gold` setting `cancel = true` aborts the credit;
     /// `on_gold_gained` does NOT fire. Uses `VETO_ARMED` to scope the
     /// veto so sibling tests (`gain_gold_adjusts_gold_pile`,
-    /// `apply_pending_combat_gold_loss_*`) aren't poisoned.
+    /// sibling tests) aren't poisoned.
     #[test]
     #[serial_test::serial(global_registry)]
     fn gain_gold_veto_blocks_credit_and_on_gained() {

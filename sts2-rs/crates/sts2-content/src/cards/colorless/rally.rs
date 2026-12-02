@@ -7,12 +7,6 @@ use super::prelude::*;
 pub(crate) fn play_rally(state: &mut CombatState, _t: Option<CreatureUid>) -> EffectResult {
     let block = current_block(state);
     gain_block_player(state, block);
-    for ally in 0..state.allies.len() {
-        if state.allies[ally].current_hp > 0 {
-            let ally = u8::try_from(ally).unwrap_or(u8::MAX);
-            let _ = sts2_core::card_effects::gain_block_ally(state, ally, block);
-        }
-    }
     EffectResult::Resolved
 }
 

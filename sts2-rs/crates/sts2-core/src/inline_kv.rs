@@ -102,7 +102,7 @@ pub const NZ_BITS: usize = 24;
 /// 8 bytes, so the split layout stores a 16-entry map in 84 bytes instead of
 /// 132. `Card` holds two of these and the card arena is memcpy-cloned on
 /// every MCTS simulation.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, sts2env_derive::CausalHash)]
 pub struct InlineKv<K: InlineKvKey, const N: usize> {
     len: u8,
     /// Derived "may be nonzero" mask (see the module docs); excluded from

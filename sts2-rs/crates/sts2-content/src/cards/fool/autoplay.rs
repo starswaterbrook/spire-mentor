@@ -70,7 +70,10 @@ fn the_fool_run(state: &mut CombatState, me: CardUid, done: u32) {
         sts2_core::combat_loop::auto_play_specific_card_from_discard(state, uid, false);
         if let Some(resume) = state.pending_autoplay_resume.as_mut() {
             resume.continuation = Some(sts2_core::AutoPlayLoopCont {
-                resume_fn: the_fool_resume,
+                resume_fn: sts2_core::continuation::AutoplayCallback::new(
+                    "continuation/the_fool",
+                    the_fool_resume,
+                ),
                 iters: n,
                 uids: smallvec::smallvec![me],
                 force_exhaust: false,
@@ -81,7 +84,7 @@ fn the_fool_run(state: &mut CombatState, me: CardUid, done: u32) {
     }
 }
 
-fn the_fool_resume(state: &mut CombatState, cont: &sts2_core::AutoPlayLoopCont) {
+pub(crate) fn the_fool_resume(state: &mut CombatState, cont: &sts2_core::AutoPlayLoopCont) {
     if let Some(&me) = cont.uids.first() {
         the_fool_run(state, me, cont.iters);
     }

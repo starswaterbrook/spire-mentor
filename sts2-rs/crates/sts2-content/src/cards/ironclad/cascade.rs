@@ -5,14 +5,6 @@ use super::prelude::*;
 /// of the draw pile, where `count = energy_spent + (1 if upgraded
 /// else 0)`. Mirrors `sts2-rl-agent@01c094d:sts2_env/cards/ironclad.py:1591-1596`:
 ///
-/// ```python
-/// def cascade(card, combat, target):
-///     count = getattr(card, "energy_spent", 0)
-///     if card.upgraded:
-///         count += 1
-///     combat.auto_play_from_draw(_owner(card, combat), count)
-/// ```
-///
 /// The X-cost spend in `combat_loop::play_card` writes
 /// `state.cards[idx].energy_spent` before the body dispatches
 /// (`combat_loop.rs:2427`), so the just-played card carries the right

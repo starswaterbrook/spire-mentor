@@ -58,7 +58,9 @@ impl CostExpiry {
 
 /// One C# `LocalCostModifier`: an amount and a flag byte. `Ord` is a plain
 /// total order (amount, then flags) for sorting identity keys.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, sts2env_derive::CausalHash,
+)]
 pub struct LocalCostMod {
     amount: i8,
     flags: u8,
@@ -189,7 +191,7 @@ impl fmt::Debug for LocalCostMod {
 /// modifiers only; the unused tail is always zeroed. A card with no
 /// modifiers hashes and prints exactly like the bare `i8` cost it replaced,
 /// so search hashes and `Debug` strings of unmodified cards are unchanged.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, sts2env_derive::CausalHash)]
 pub struct CardEnergyCost {
     base: i8,
     len: u8,
